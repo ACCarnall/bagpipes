@@ -17,46 +17,10 @@ from .dust_emission_model import dust_emission
 from .dust_attenuation_model import dust_attenuation
 from .nebular_model import nebular
 from .igm_model import igm
+from .dla_model import dla_trans
 from .agn_model import agn
 from .star_formation_history import star_formation_history
 from ..input.spectral_indices import measure_index
-
-
-# The Voigt-Hjerting profile based on the numerical approximation by Garcia
-def H(a,x):
-    P = x**2
-    H0 = np.exp(-x**2)
-    Q = 1.5*x**(-2)
-    return H0 - a / np.sqrt(np.pi) /\
-    P * ( H0 ** 2 * (4. * P**2 + 7. * P + 4. + Q) - Q - 1.0 )
-
-
-def addAbs(wl_mod, t, zabs):
-    """
-    A function that calculates the absorption from foreground source:
-        wl_mod: list, wavelength values in units of Å
-        t: float, hydrogen column density in units of cm^{-2}
-        zabs: float, redshift of absorption source
-    Returns:
-        exp(-tau): float, absorption fraction
-    """
-    # Constants
-    m_e = 9.1095e-28
-    e = 4.8032e-10
-    c = 2.998e10
-    lamb = 1215.67
-    f = 0.416
-    gamma = 6.265e8
-    broad = 1
-
-    C_a = np.sqrt(np.pi) * e**2 * f * lamb * 1E-8 / m_e / c / broad
-    a = lamb * 1.E-8 * gamma / (4.*np.pi * broad)
-    dl_D = broad/c * lamb
-    x = (wl_mod/(zabs+1.0) - lamb)/dl_D+0.01
-
-    # Optical depth
-    tau = np.array([C_a * t * H(a,x)], dtype=np.float64)
-    return np.exp(-tau)[0]
 
 
 class model_galaxy(object):
@@ -86,7 +50,7 @@ class model_galaxy(object):
         angstrom, can also be set to "mujy" for microjanskys.
 
     phot_units : str - optional
-        The units the output spectrum will be returned in. Default is
+        The units the output photometry will be returned in. Default is
         "ergscma" for ergs per second per centimetre squared per
         angstrom, can also be set to "mujy" for microjanskys.
 
@@ -138,6 +102,7 @@ class model_galaxy(object):
         self.igm = igm(self.wavelengths)
         self.nebular = False
         self.dust_atten = False
+        self.agn_dust_atten = False
         self.dust_emission = False
         self.agn = False
 
@@ -156,6 +121,10 @@ class model_galaxy(object):
             self.dust_atten = dust_attenuation(self.wavelengths,
                                                model_components["dust"])
 
+        if "agn_dust" in list(model_components):
+            self.agn_dust_atten = dust_attenuation(self.wavelengths,
+                                                   model_components["agn_dust"])
+
         if "agn" in list(model_components):
             self.agn = agn(self.wavelengths)
 
@@ -168,7 +137,11 @@ class model_galaxy(object):
 
         max_z = config.max_redshift
 
-        if self.spec_wavs is None:
+        if self.spec_wavs is None and self.filt_list is None:
+            self.max_wavs = [10**8]
+            self.R = [config.R_other]
+
+        elif self.spec_wavs is None:
             self.max_wavs = [(self.filter_set.min_phot_wav
                               / (1.+max_z)),
                              1.01*self.filter_set.max_phot_wav, 10**8]
@@ -306,6 +279,8 @@ class model_galaxy(object):
         self.sfh.update(model_components)
         if self.dust_atten:
             self.dust_atten.update(model_components["dust"])
+        if self.agn_dust_atten:
+            self.agn_dust_atten.update(model_components["agn_dust"])
 
         # If the SFH is unphysical do not caclulate the full spectrum
         if self.sfh.unphysical:
@@ -327,6 +302,10 @@ class model_galaxy(object):
             self.agn.update(self.model_comp["agn"])
             agn_spec = self.agn.spectrum
             agn_spec *= self.igm.trans(self.model_comp["redshift"])
+
+            if self.agn_dust_atten:
+                agn_trans = 10**(-self.model_comp["agn_dust"]["Av"]*self.agn_dust_atten.A_cont/2.5)
+                agn_spec *= agn_trans
 
             self.spectrum_full += agn_spec/(1. + self.model_comp["redshift"])
 
@@ -361,14 +340,26 @@ class model_galaxy(object):
         internal full spectrum. """
 
         t_bc = 0.01
+        fesc = 0.0
+
         if "t_bc" in list(model_comp):
             t_bc = model_comp["t_bc"]
 
         spectrum_bc, spectrum = self.stellar.spectrum(self.sfh.ceh.grid, t_bc)
         em_lines = np.zeros(config.line_wavs.shape)
 
+        # keep a copy of original BC spectrum for later (i.e., fesc=100%)
+        spectrum_bc_f100 = np.copy(spectrum_bc)
+
         if self.nebular:
             grid = np.copy(self.sfh.ceh.grid)
+
+            # adding picket fence fesc
+            if "fesc" in list(model_comp["nebular"]):
+                fesc = model_comp["nebular"]["fesc"]
+
+                if not (0.0 <= fesc <= 1.0):
+                    raise ValueError("fesc must be between 0 and 1.")
 
             if "metallicity" in list(model_comp["nebular"]):
                 nebular_metallicity = model_comp["nebular"]["metallicity"]
@@ -383,8 +374,7 @@ class model_galaxy(object):
             em_lines += self.nebular.line_fluxes(grid, t_bc,
                                                  model_comp["nebular"]["logU"])
 
-            # All stellar emission below 912A goes into nebular emission
-            spectrum_bc[self.wavelengths < 912.] = 0.
+            spectrum_bc[self.wavelengths < 912.] *= fesc
             spectrum_bc += self.nebular.spectrum(grid, t_bc,
                                                  model_comp["nebular"]["logU"])
 
@@ -397,27 +387,48 @@ class model_galaxy(object):
             if "eta" in list(model_comp["dust"]):
                 eta = model_comp["dust"]["eta"]
                 bc_Av_reduced = (eta - 1.)*model_comp["dust"]["Av"]
-                bc_trans_red = 10**(-bc_Av_reduced*self.dust_atten.A_cont/2.5)
+                if self.dust_atten.type == "VW07":
+                    bc_trans_red = 10**(-bc_Av_reduced*self.dust_atten.A_cont_bc/2.5)
+                else:
+                    bc_trans_red = 10**(-bc_Av_reduced*self.dust_atten.A_cont/2.5)
+
                 spectrum_bc_dust = spectrum_bc*bc_trans_red
-                dust_flux += np.trapz(spectrum_bc - spectrum_bc_dust,
-                                      x=self.wavelengths)
+                dust_flux += np.trapezoid(spectrum_bc - spectrum_bc_dust,
+                                      x=self.wavelengths) * (1.0 - fesc)
 
                 spectrum_bc = spectrum_bc_dust
 
             # Attenuate emission line fluxes.
-            bc_Av = eta*model_comp["dust"]["Av"]
-            em_lines *= 10**(-bc_Av*self.dust_atten.A_line/2.5)
+            if self.dust_atten.type == "VW07":
+                Av = model_comp["dust"]["Av"]
+                # Apply birth cloud attenuation first
+                em_lines *= 10**(-bc_Av_reduced*self.dust_atten.A_line_bc/2.5)
+                # Then apply general ISM attenuation
+                em_lines *= 10**(-Av*self.dust_atten.A_line_ism/2.5)
 
-        spectrum += spectrum_bc  # Add birth cloud spectrum to spectrum.
+            else:
+                bc_Av = eta*model_comp["dust"]["Av"]
+                em_lines *= 10**(-bc_Av*self.dust_atten.A_line/2.5)
+
+        # Track fesc on line fluxes before (potentially) adding diff dust
+        em_lines = em_lines * (1.0 - fesc)
 
         # Add attenuation due to the diffuse ISM.
         if self.dust_atten:
             trans = 10**(-model_comp["dust"]["Av"]*self.dust_atten.A_cont/2.5)
             dust_spectrum = spectrum*trans
-            dust_flux += np.trapz(spectrum - dust_spectrum, x=self.wavelengths)
+            dust_spectrum_bc = spectrum_bc*trans
 
-            spectrum = dust_spectrum
-            self.spectrum_bc = spectrum_bc*trans
+            dust_flux += np.trapezoid(spectrum - dust_spectrum,
+                                      x=self.wavelengths)
+            dust_flux += np.trapezoid(spectrum_bc - dust_spectrum_bc,
+                                      x=self.wavelengths) * (1.0 - fesc)
+
+            spectrum = (dust_spectrum + dust_spectrum_bc*(1.0 - fesc)
+                        + spectrum_bc_f100*fesc)
+
+            self.spectrum_bc = ((spectrum_bc*trans) * (1.0 - fesc)
+                                + spectrum_bc_f100*fesc)
 
             # Add dust emission.
             qpah, umin, gamma = 2., 1., 0.01
@@ -432,16 +443,27 @@ class model_galaxy(object):
 
             spectrum += dust_flux*self.dust_emission.spectrum(qpah, umin,
                                                               gamma)
+        # if no diffuse dust is added, just add birth cloud spectrum to spectrum.
+        else:
+            spectrum += spectrum_bc*(1.0 - fesc) + spectrum_bc_f100*fesc
 
         spectrum *= self.igm.trans(model_comp["redshift"])
 
-        if "dla" in list(model_comp):
-            spectrum *= addAbs(self.wavelengths*self.model_comp["redshift"],
-                            self.model_comp["dla"]["t"],
-                            self.model_comp["dla"]["zabs"])
-
         if self.dust_atten:
             self.spectrum_bc *= self.igm.trans(model_comp["redshift"])
+
+        if "dla" in list(model_comp):
+            if "redshift" in list(model_comp["dla"]):
+                wavelengths_DLA_rest = self.wavelengths * (1.0 + model_comp["redshift"]) / (1.0 + model_comp["dla"]["redshift"])
+            else:
+                wavelengths_DLA_rest = self.wavelengths
+            self.dla_trans = dla_trans(wavelengths_DLA_rest,
+                                        N_HI=10**model_comp["dla"]["logN_HI"],
+                                        T=model_comp["dla"]['T'],
+                                        b_turb=model_comp["dla"]["b_turb"] if "b_turb" in list(model_comp["dla"]) else 0.0)
+            spectrum *= self.dla_trans
+            if self.dust_atten:
+                self.spectrum_bc *= self.dla_trans
 
         # Convert from luminosity to observed flux at redshift z.
         self.lum_flux = 1.
@@ -511,7 +533,7 @@ class model_galaxy(object):
             x_kernel_pix = np.arange(-k_size, k_size+1)
 
             kernel = np.exp(-(x_kernel_pix**2)/(2*sigma_pix**2))
-            kernel /= np.trapz(kernel)  # Explicitly normalise kernel
+            kernel /= np.trapezoid(kernel)  # Explicitly normalise kernel
 
             spectrum = np.convolve(self.spectrum_full, kernel, mode="valid")
             redshifted_wavs = zplusone*self.wavelengths[k_size:-k_size]
@@ -534,7 +556,7 @@ class model_galaxy(object):
             x_kernel_pix = np.arange(-k_size, k_size+1)
 
             kernel = np.exp(-(x_kernel_pix**2)/(2*sigma_pix**2))
-            kernel /= np.trapz(kernel)  # Explicitly normalise kernel
+            kernel /= np.trapezoid(kernel)  # Explicitly normalise kernel
 
             # Disperse non-uniformly sampled spectrum
             spectrum = np.convolve(spectrum, kernel, mode="valid")
@@ -558,8 +580,8 @@ class model_galaxy(object):
 
         self.uvj = -2.5*np.log10(self._calculate_photometry(0., uvj=True))
 
-    def plot(self, show=True):
-        return plotting.plot_model_galaxy(self, show=show)
+    def plot(self, show=True, color="default"):
+        return plotting.plot_model_galaxy(self, show=show, color=color)
 
     def plot_full_spectrum(self, show=True):
         return plotting.plot_full_spectrum(self, show=show)
