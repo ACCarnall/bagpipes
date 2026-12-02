@@ -25,13 +25,17 @@ setup(
 
     packages=["bagpipes", "bagpipes.fitting", "bagpipes.catalogue",
               "bagpipes.models", "bagpipes.filters", "bagpipes.input",
-              "bagpipes.plotting", "bagpipes.models.making", "bagpipes.moons"],
+              "bagpipes.plotting", "bagpipes.models.making", "bagpipes.moons",
+              "bagpipes.torch_fitting"],
 
     include_package_data=True,
 
     install_requires=["numpy", "corner", "pymultinest>=2.11", "h5py", "pandas",
                       "astropy", "matplotlib>=2.2.2", "scipy", "msgpack",
                       "spectres>=3.0.0", "nautilus-sampler>=1.0.2"],
+
+    # For the pocoMC sampler with the PyTorch model (bagpipes.torch_fitting)
+    extras_require={"pocomc": ["torch", "pocomc"]},
 
     project_urls={
         "readthedocs": "https://bagpipes.readthedocs.io",

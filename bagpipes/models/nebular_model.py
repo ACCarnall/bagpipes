@@ -3,6 +3,7 @@ from __future__ import print_function, division, absolute_import
 import numpy as np
 
 from .. import config
+from . import grid_cache
 
 
 class nebular(object):
@@ -21,12 +22,41 @@ class nebular(object):
     def __init__(self, wavelengths, velshift):
         self.wavelengths = wavelengths
         self.velshift = velshift
-        combined_grid, line_grid = self._setup_grids()
 
-        # Store the grids in memory as (logU, metallicity, age, wavelength)
-        # for fast matrix products, but keep the same indexing order.
-        self.combined_grid = self._reorder(combined_grid)
-        self.line_grid = self._reorder(line_grid)
+        # Resample the grids, or load them from the cache of resampled
+        # grids (see grid_cache), stored as they are kept in memory.
+        key = grid_cache.cache_key(
+            "nebular", [config.neb_cont_file, config.neb_line_file],
+            [wavelengths, velshift, config.metallicities, config.logU,
+             config.neb_ages, config.neb_wavs, config.line_wavs])
+        cached = grid_cache.load(key)
+
+        shape = (config.logU.shape[0], config.metallicities.shape[0],
+                 config.neb_ages.shape[0])
+
+        n_wavs = wavelengths.shape[0]
+        n_lines = config.line_wavs.shape[0]
+
+        if (cached is not None
+                and cached["combined"].shape == shape + (n_wavs,)
+                and cached["lines"].shape == shape + (n_lines,)):
+
+            # Views with the original index order (see _reorder)
+            self.combined_grid = cached["combined"].transpose(3, 1, 0, 2)
+            self.line_grid = cached["lines"].transpose(3, 1, 0, 2)
+
+        else:
+            combined_grid, line_grid = self._setup_grids()
+
+            # Store the grids in memory as (logU, metallicity, age,
+            # wavelength) for fast matrix products, but keep the same
+            # indexing order.
+            self.combined_grid = self._reorder(combined_grid)
+            self.line_grid = self._reorder(line_grid)
+
+            grid_cache.save(key,
+                            combined=self.combined_grid.transpose(2, 1, 3, 0),
+                            lines=self.line_grid.transpose(2, 1, 3, 0))
 
     def _reorder(self, grid):
         """ Reorder grid in memory to (logU, metallicity, age, wavelength),

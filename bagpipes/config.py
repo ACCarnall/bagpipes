@@ -18,7 +18,7 @@ negatively affects one or both of these things. """
 """ These variables control the wavelength sampling for models. """
 
 # Sets the maximum redshift the code is set up to calculate models for.
-max_redshift = 10.
+max_redshift = 15.
 
 # Sets the R = lambda/dlambda value for spectroscopic outputs.
 R_spec = 1000.
@@ -52,6 +52,13 @@ age_sampling = 10**age_sampling
 
 # Timescale for the code to calculate SFRs over in years.
 sfr_timescale = 10**8  # This is 100 Myr by default
+
+# Whether to keep an on-disk cache of the stellar and nebular grids once
+# resampled onto a model's wavelength sampling, so that later models (e.g.
+# in other processes fitting a catalogue) don't need the raw grids, and
+# where (see bagpipes/models/grid_cache.py).
+cache_grids = True
+grid_cache_dir = grid_dir + "/cache"
 
 
 """ These variables tell the code where to find the raw stellar emission

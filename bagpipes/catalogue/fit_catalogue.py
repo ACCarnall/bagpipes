@@ -7,6 +7,8 @@ import time
 import pandas as pd
 import copy
 import traceback
+import warnings
+import multiprocessing
 
 from astropy.table import Table
 from astropy.io import fits
@@ -26,6 +28,79 @@ except (ImportError, RuntimeError):
 from ..input.galaxy import galaxy
 from ..fitting.fit import fit
 from .. import utils
+
+
+# Environment variables limiting PyTorch, numpy and other
+# libraries to one CPU thread, for running many pocomc fits in parallel.
+_single_thread_env = {"OMP_NUM_THREADS": "1", "OPENBLAS_NUM_THREADS": "1",
+                      "MKL_NUM_THREADS": "1", "VECLIB_MAXIMUM_THREADS": "1",
+                      "NUMEXPR_NUM_THREADS": "1"}
+
+
+def _single_thread_environ():
+    """ A copy of os.environ with the single-thread settings added. """
+
+    return dict(os.environ, **_single_thread_env)
+
+
+def _limit_threads():
+    """ Limit this process to one CPU thread for pocomc fitting. """
+
+    os.environ.update(_single_thread_environ())
+
+    if "torch" in sys.modules:
+        import torch
+        torch.set_num_threads(1)
+
+
+def _recv_idle(source, poll=0.01):
+    """ As comm.recv, but sleeping between checks for a message rather
+    than busy-waiting: MPI implementations (e.g. Open MPI) spin at 100%
+    CPU in a blocking receive, which takes a whole core from the
+    processes doing the fitting. """
+
+    status = MPI.Status()
+    while not comm.Iprobe(source=source, status=status):
+        time.sleep(poll)
+
+    return comm.recv(source=status.Get_source(), tag=status.Get_tag())
+
+
+# The fit_catalogue object in each worker process used by fit(pool=N)
+# with the pocomc sampler.
+_worker_cat = None
+
+
+def _init_pool_worker(fit_cat):
+    """ Set up a worker process for fit(pool=N) with the pocomc sampler.
+    The worker's output is discarded: errors are sent back instead. """
+
+    global _worker_cat
+    _worker_cat = fit_cat
+
+    devnull = open(os.devnull, "w")
+    sys.stdout = devnull
+    sys.stderr = devnull
+
+
+def _pool_fit_object(args):
+    """ Fit one object in a worker process, returning its ID, the list
+    of catalogue variables, its catalogue row and any error message. """
+
+    ID, n_particles, device, dtype = args
+
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            _worker_cat._run_fit(ID, use_MPI=False, verbose=False,
+                                 sampler="pocomc", n_particles=n_particles,
+                                 device=device, dtype=dtype)
+            row = _worker_cat._get_catalogue_row(ID)
+
+        return ID, _worker_cat.vars, row, None
+
+    except Exception:
+        return ID, None, None, traceback.format_exc()
 
 
 class fit_catalogue(object):
@@ -143,7 +218,8 @@ class fit_catalogue(object):
             utils.make_dirs(run=run)
 
     def fit(self, verbose=False, n_live=400, mpi_serial=False,
-            track_backlog=False, sampler="multinest", pool=1):
+            track_backlog=False, sampler="multinest", pool=1,
+            n_particles=None, device=None, dtype=None):
         """ Run through the catalogue fitting each object.
 
         Parameters
@@ -168,16 +244,41 @@ class fit_catalogue(object):
             cores are waiting around doing nothing.
 
         sampler : string - optional
-            The sampler to use, "multinest" or "nautilus".
+            The sampler to use, "multinest", "nautilus" or "pocomc".
+            "pocomc" uses the PyTorch version of the model
+            (bagpipes.torch_fitting) with the pocoMC sampler (on the CPU
+            or GPU, see device), and needs pocomc installed. It supports
+            a subset of the model options, and the model is set up once
+            then reused for every object. It doesn't use MPI, so to use
+            mpirun with it, set mpi_serial=True, in which case each MPI
+            process is limited to one thread.
 
         pool : int - optional
-            Number of processes nautilus uses to fit each object. With
-            mpi_serial, this is per MPI process, so usually leave it as 1.
+            For nautilus, the number of processes used to fit each object.
+            With mpi_serial, this is per MPI process, so usually leave it
+            as 1. For pocomc (without MPI), the number of processes
+            fitting different objects at the same time, each using one
+            thread. This must then be run from a script with the main
+            code under if __name__ == "__main__":, as the processes are
+            started by importing the script.
+
+        n_particles : int - optional
+            pocoMC's effective number of particles (2048 by default).
+
+        device : str - optional
+            Where the pocomc sampler evaluates the model: "cpu" (the
+            default) or "gpu" (the Apple silicon GPU).
+
+        dtype : str - optional
+            Precision of the PyTorch model, "float32" or "float64". By
+            default float32 on a GPU and float64 on the CPU. float32 is
+            faster, and accurate enough for fitting.
         """
 
         if size == 1:
             self._fit(verbose=verbose, n_live=n_live, mpi_serial=mpi_serial,
-                      track_backlog=track_backlog, sampler=sampler, pool=pool)
+                      track_backlog=track_backlog, sampler=sampler, pool=pool,
+                      n_particles=n_particles, device=device, dtype=dtype)
             return
 
         # Under MPI, an unhandled error on one process would otherwise
@@ -185,7 +286,8 @@ class fit_catalogue(object):
         # handler blocks in MPI_Finalize. Abort the whole job instead.
         try:
             self._fit(verbose=verbose, n_live=n_live, mpi_serial=mpi_serial,
-                      track_backlog=track_backlog, sampler=sampler, pool=pool)
+                      track_backlog=track_backlog, sampler=sampler, pool=pool,
+                      n_particles=n_particles, device=device, dtype=dtype)
 
         except BaseException:
             traceback.print_exc()
@@ -199,8 +301,13 @@ class fit_catalogue(object):
             comm.Abort(1)
 
     def _fit(self, verbose=False, n_live=400, mpi_serial=False,
-             track_backlog=False, sampler="multinest", pool=1):
+             track_backlog=False, sampler="multinest", pool=1,
+             n_particles=None, device=None, dtype=None):
         """ Run through the catalogue fitting each object (see fit). """
+
+        # For the average time per object fitted in this run
+        self._time0 = time.time()
+        self._n_fitted = 0
 
         if rank == 0:
             cat_file = "pipes/cats/" + self.run + ".fits"
@@ -209,9 +316,19 @@ class fit_catalogue(object):
                 self.cat.index = self.IDs
                 self.done = np.array(self.cat.loc[:, "log_evidence"] != 0.)
 
+        if sampler.lower() == "pocomc" and size == 1 and pool > 1:
+            self._fit_pocomc_pool(pool, n_particles=n_particles,
+                                  device=device, dtype=dtype)
+            return
+
         if size > 1 and mpi_serial:
+            if sampler.lower() == "pocomc":
+                _limit_threads()
+
             self._fit_mpi_serial(n_live=n_live, track_backlog=track_backlog,
-                                 sampler=sampler, pool=pool)
+                                 sampler=sampler, pool=pool,
+                                 n_particles=n_particles,
+                                 device=device, dtype=dtype)
             return
 
         for i in range(self.n_objects):
@@ -231,7 +348,9 @@ class fit_catalogue(object):
 
             # If not fit the object and update the output catalogue
             self._fit_object(self.IDs[i], verbose=verbose, n_live=n_live,
-                             sampler=sampler, pool=pool)
+                             sampler=sampler, pool=pool,
+                             n_particles=n_particles,
+                             device=device, dtype=dtype)
 
             self.done[i] = True
 
@@ -240,10 +359,21 @@ class fit_catalogue(object):
                 self._save_catalogue(self.IDs[i])
 
                 print("Bagpipes:", np.sum(self.done), "out of",
-                      self.done.shape[0], "objects completed.")
+                      self.done.shape[0], "objects completed.",
+                      self._average_time())
+
+    def _average_time(self):
+        """ Count one more object fitted in this run, and return the
+        average time per object fitted so far, for progress messages. """
+
+        self._n_fitted += 1
+        average = (time.time() - self._time0)/self._n_fitted
+
+        return "Average time per object: {:.1f} s.".format(average)
 
     def _fit_mpi_serial(self, verbose=False, n_live=400,
-                        track_backlog=False, sampler="multinest", pool=1):
+                        track_backlog=False, sampler="multinest", pool=1,
+                        n_particles=None, device=None, dtype=None):
         """ Run through the catalogue fitting multiple objects at once
         on different cores. """
 
@@ -267,7 +397,7 @@ class fit_catalogue(object):
                 # Wait for an object to be finished by any process, which
                 # also sends the catalogue row it has computed, or the
                 # error message if fitting the object failed.
-                msg = comm.recv(source=MPI.ANY_SOURCE)
+                msg = _recv_idle(MPI.ANY_SOURCE)
                 oldID, done_rank, cat_vars, row, error = msg
                 self.done[self.IDs == oldID] += 1  # mark as done
 
@@ -299,10 +429,12 @@ class fit_catalogue(object):
 
                     print("Bagpipes:", np.sum(self.done == 2), "out of",
                           self.done.shape[0], "objects completed.",
+                          self._average_time(),
                           "Backlog:", backlog, "/", size-1, "cores")
                 else:
                     print("Bagpipes:", np.sum(self.done == 2), "out of",
-                          self.done.shape[0], "objects completed.")
+                          self.done.shape[0], "objects completed.",
+                          self._average_time())
 
                 if np.min(self.done) == 2:  # if all objects done end
                     if self.failed:
@@ -312,7 +444,7 @@ class fit_catalogue(object):
 
         else:  # All ranks other than 0 fit objects as directed by 0
             while True:
-                ID = comm.recv(source=0)  # receive new ID to fit
+                ID = _recv_idle(0)  # receive new ID to fit
 
                 if ID is None:  # If no new ID is given then end
                     return
@@ -322,7 +454,9 @@ class fit_catalogue(object):
                 # (which would leave process 0 waiting for it forever).
                 try:
                     self._run_fit(ID, use_MPI=False, verbose=False,
-                                  n_live=n_live, sampler=sampler, pool=pool)
+                                  n_live=n_live, sampler=sampler, pool=pool,
+                                  n_particles=n_particles,
+                                  device=device, dtype=dtype)
 
                     # Compute the catalogue row here, so that process 0
                     # does not have to reload the posterior to do this.
@@ -339,6 +473,64 @@ class fit_catalogue(object):
 
                 # Tell 0 object is done and send the results
                 comm.send(msg, dest=0)
+
+    def _fit_pocomc_pool(self, pool, n_particles=None, device=None,
+                         dtype=None):
+        """ Fit the catalogue with the pocomc sampler, using pool processes
+        each fitting different objects, with one thread each. """
+
+        todo = [ID for ID in self.IDs[~self.done.astype(bool)]]
+
+        if not todo:
+            return
+
+        # The worker processes are given a copy of this object, without
+        # the (possibly large) output catalogue.
+        cat, self.cat = self.cat, None
+        worker_copy = copy.copy(self)
+        self.cat = cat
+
+        # Workers are started with "spawn" (PyTorch isn't safe after fork)
+        # and with the single-thread settings in their environment.
+        context = multiprocessing.get_context("spawn")
+        environ = dict(os.environ)
+        os.environ.update(_single_thread_environ())
+
+        try:
+            with context.Pool(pool, initializer=_init_pool_worker,
+                              initargs=(worker_copy,)) as workers:
+                os.environ.clear()
+                os.environ.update(environ)
+
+                tasks = [(ID, n_particles, device, dtype) for ID in todo]
+                results = workers.imap_unordered(_pool_fit_object, tasks)
+
+                for ID, cat_vars, row, error in results:
+                    ind = np.argmax(self.IDs == ID)
+
+                    if error is None:
+                        self._add_to_catalogue(ID, cat_vars, row)
+                        self._save_catalogue(ID)
+                        self.done[ind] = True
+
+                    # Leave the row empty so the object will be tried
+                    # again if fit_catalogue is re-run.
+                    else:
+                        self.failed.append(str(ID))
+                        print("Bagpipes: fitting object " + str(ID)
+                              + " failed:\n" + error)
+
+                    print("Bagpipes:", np.sum(self.done), "out of",
+                          self.done.shape[0], "objects completed.",
+                          self._average_time(), flush=True)
+
+        finally:
+            os.environ.clear()
+            os.environ.update(environ)
+
+        if self.failed:
+            print("Bagpipes:", len(self.failed), "objects failed,"
+                  + " re-run to try them again:", self.failed)
 
     def _set_redshift(self, ID):
         """ Sets the corrrect redshift (range) in self.fit_instructions
@@ -374,18 +566,21 @@ class fit_catalogue(object):
                 self.fit_instructions["redshift"] = self.redshifts[ind]
 
     def _fit_object(self, ID, verbose=False, n_live=400, use_MPI=True,
-                    sampler="multinest", pool=1):
+                    sampler="multinest", pool=1,
+                    n_particles=None, device=None, dtype=None):
         """ Fit the specified object and update the catalogue. """
 
         self._run_fit(ID, verbose=verbose, n_live=n_live, use_MPI=use_MPI,
-                      sampler=sampler, pool=pool)
+                      sampler=sampler, pool=pool,
+                      n_particles=n_particles, device=device, dtype=dtype)
 
         if rank == 0:
             row = self._get_catalogue_row(ID)
             self._add_to_catalogue(ID, self.vars, row)
 
     def _run_fit(self, ID, verbose=False, n_live=400, use_MPI=True,
-                 sampler="multinest", pool=1):
+                 sampler="multinest", pool=1,
+                 n_particles=None, device=None, dtype=None):
         """ Fit the specified object (or load the results if it has
         already been fitted). """
 
@@ -412,7 +607,8 @@ class fit_catalogue(object):
                            n_posterior=self.n_posterior)
 
         self.obj_fit.fit(verbose=verbose, n_live=n_live, use_MPI=use_MPI,
-                         sampler=sampler, pool=pool)
+                         sampler=sampler, pool=pool,
+                         n_particles=n_particles, device=device, dtype=dtype)
 
     def _get_catalogue_row(self, ID):
         """ Run any analysis function and plotting for the most recently

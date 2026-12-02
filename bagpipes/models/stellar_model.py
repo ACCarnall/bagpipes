@@ -4,6 +4,7 @@ import numpy as np
 
 from .. import config
 from .. import utils
+from . import grid_cache
 
 
 class stellar(object):
@@ -18,16 +19,32 @@ class stellar(object):
 
     def __init__(self, wavelengths):
         self.wavelengths = wavelengths
+        n_wavs = wavelengths.shape[0]
+        n_zmet = config.metallicities.shape[0]
+        n_ages = config.age_sampling.shape[0]
 
-        # Resample the grid in wavelength and then in age.
-        grid_raw_ages = self._resample_in_wavelength()
-        grid = self._resample_in_age(grid_raw_ages)
+        # Resample the grid in wavelength and then in age, or load it from
+        # the cache of resampled grids (see grid_cache).
+        key = grid_cache.cache_key("stellar", [config.stellar_file],
+                                   [wavelengths, config.metallicities,
+                                    config.raw_stellar_ages,
+                                    config.age_sampling, config.age_bins])
+        cached = grid_cache.load(key)
+
+        if (cached is not None
+                and cached["grid_T"].shape == (n_zmet*n_ages, n_wavs)):
+            grid_T = cached["grid_T"]
+
+        else:
+            grid_raw_ages = self._resample_in_wavelength()
+            grid = self._resample_in_age(grid_raw_ages)
+            grid_T = np.ascontiguousarray(grid.reshape(n_wavs, -1).T)
+            grid_cache.save(key, grid_T=grid_T)
 
         # Store the grid in memory as (metallicity*age, wavelength) for
         # fast matrix products, self.grid is a view with the original
         # (wavelength, metallicity, age) indexing.
-        n_wavs, n_zmet, n_ages = grid.shape
-        self.grid_T = np.ascontiguousarray(grid.reshape(n_wavs, -1).T)
+        self.grid_T = grid_T
         self.grid = self.grid_T.reshape(n_zmet, n_ages, n_wavs).transpose(2, 0, 1)
 
     def _resample_in_wavelength(self):

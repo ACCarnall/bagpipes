@@ -5,7 +5,7 @@ import warnings
 import spectres
 
 from copy import deepcopy
-from numpy.polynomial.chebyshev import chebval, chebfit
+from numpy.polynomial.chebyshev import chebval
 
 from .. import utils
 from .. import config
@@ -119,6 +119,9 @@ class model_galaxy(object):
 
             self.nebular = nebular(self.wavelengths,
                                    model_components["nebular"]["velshift"])
+
+            self._setup_line_photometry(
+                model_components["nebular"]["velshift"])
 
             if "metallicity" in list(model_components["nebular"]):
                 self.neb_sfh = star_formation_history(model_components)
@@ -237,8 +240,6 @@ class model_galaxy(object):
             coefs = []
             while "resolution_p" + str(len(coefs)) in list(self.model_comp):
                 coefs.append(self.model_comp["resolution_p" + str(len(coefs))])
-
-            poly_coefs = np.array(coefs)
 
             R_curve[:, 1] *= chebval(x, coefs)
 
@@ -395,6 +396,9 @@ class model_galaxy(object):
             em_lines += self.nebular.line_fluxes(grid, t_bc,
                                                  model_comp["nebular"]["logU"])
 
+            # Line luminosities before attenuation (for the photometry)
+            line_lum = np.copy(em_lines)
+
             spectrum_bc[self.wavelengths < 912.] *= fesc
             spectrum_bc += self.nebular.spectrum(grid, t_bc,
                                                  model_comp["nebular"]["logU"])
@@ -472,6 +476,22 @@ class model_galaxy(object):
         if self.dust_atten:
             self.spectrum_bc *= igm_trans
 
+        # Attenuation of the emission lines as placed on the wavelength
+        # grid (at their pixels) and at their exact wavelengths, for the
+        # exact emission line photometry (see _setup_line_photometry).
+        if self.nebular:
+            for lp in [self._line_phot, self._line_phot_uvj]:
+                if lp is None:
+                    continue
+
+                pix_trans = igm_trans[lp["ind"]]
+                if self.dust_atten:
+                    pix_trans = pix_trans*bc_trans[lp["ind"]]
+
+                lp["pix_lum"] = line_lum[lp["sel"]]*(1. - fesc)*pix_trans
+                lp["exact_lum"] = (em_lines[lp["sel"]]
+                                   * lp["igm"].trans(model_comp["redshift"]))
+
         if "dla" in list(model_comp):
             if "redshift" in list(model_comp["dla"]):
                 wavelengths_DLA_rest = self.wavelengths * (1.0 + model_comp["redshift"]) / (1.0 + model_comp["dla"]["redshift"])
@@ -485,6 +505,21 @@ class model_galaxy(object):
             if self.dust_atten:
                 self.spectrum_bc *= self.dla_trans
 
+            if self.nebular:
+                for lp in [self._line_phot, self._line_phot_uvj]:
+                    if lp is None:
+                        continue
+
+                    lp["pix_lum"] = lp["pix_lum"]*self.dla_trans[lp["ind"]]
+                    z_dla = model_comp["dla"].get("redshift",
+                                                  model_comp["redshift"])
+                    lines_DLA_rest = (lp["wavs"]*(1.0 + model_comp["redshift"])
+                                      / (1.0 + z_dla))
+                    lp["exact_lum"] = lp["exact_lum"]*dla_trans(
+                        lines_DLA_rest, N_HI=10**model_comp["dla"]["logN_HI"],
+                        T=model_comp["dla"]['T'],
+                        b_turb=model_comp["dla"].get("b_turb", 0.0))
+
         # Convert from luminosity to observed flux at redshift z.
         self.lum_flux = 1.
         if model_comp["redshift"] > 0.:
@@ -495,6 +530,8 @@ class model_galaxy(object):
             self.lum_flux = 4*np.pi*ldist_cm**2
 
         spectrum /= self.lum_flux*(1. + model_comp["redshift"])
+        self._spec_conv = (3.826*10**33
+                           / (self.lum_flux*(1. + model_comp["redshift"])))
 
         if self.dust_atten:
             self.spectrum_bc /= self.lum_flux*(1. + model_comp["redshift"])
@@ -513,6 +550,114 @@ class model_galaxy(object):
 
         self.spectrum_full = spectrum
 
+    def _setup_line_photometry(self, velshift):
+        """ Set up the exact calculation of emission line photometry, for
+        the observed photometry and rest-frame UVJ magnitudes.
+
+        Emission lines are added to the model spectrum in the single
+        pixel nearest each line, so in the photometry they are effectively
+        moved to that pixel's wavelength, and attenuated (by dust and the
+        IGM) at that wavelength. With coarse wavelength sampling (low
+        R_phot), this causes errors where lines are near filter edges or
+        IGM absorption edges. The spectrum is left as it is (as needed for
+        spectroscopy, e.g. for velocity dispersion), but each line's
+        contribution to the photometry through its pixel is replaced by
+        the exact one, using the filter curves at the line's observed
+        wavelength and the attenuation at its wavelength. """
+
+        self._line_phot = None
+        if self.filt_list is not None:
+            self._line_phot = self._line_setup(self.filter_set, velshift,
+                                               config.max_redshift)
+
+        self._line_phot_uvj = self._line_setup(self.uvj_filter_set,
+                                               velshift, 0.)
+
+    def _line_setup(self, fs, velshift, max_redshift):
+        """ Line pixels, wavelengths and IGM transmission for the lines
+        which can be seen through filter_set fs, at redshifts up to
+        max_redshift (see _setup_line_photometry). """
+
+        wavs = config.line_wavs*(1 + velshift/(3*10**5))
+        ind = np.abs(self.wavelengths[:, None] - wavs[None, :]).argmin(axis=0)
+        n_wavs = self.wavelengths.shape[0]
+
+        # Lines on the wavelength grid (as in nebular), which can be seen
+        # by the filters at some redshift.
+        sel = ((ind != 0) & (ind != n_wavs - 1)
+               & (wavs <= fs.max_phot_wav)
+               & (wavs*(1. + max_redshift) >= fs.min_phot_wav))
+
+        sel = np.flatnonzero(sel)
+        ind = ind[sel]
+        wavs = wavs[sel]
+
+        # Each line's flux density in its pixel is its flux/width, where
+        # width is that used by nebular.
+        width = (self.wavelengths[ind+1] - self.wavelengths[ind-1])/2
+
+        # IGM transmission at the line wavelengths. As for the model
+        # spectrum (see igm), Lyman alpha itself is IGM attenuated, using
+        # the transmission just blueward of it.
+        igm_wavs = np.where(np.abs(wavs - 1215.67) < 1e-3, 1215.67 - 1e-6,
+                            wavs)
+        order = np.argsort(igm_wavs)
+        line_igm = igm(igm_wavs[order])
+        unsort = np.argsort(order)
+        line_igm.grid = np.ascontiguousarray(line_igm.grid[unsort, :].T).T
+
+        # The filter curves tabulated on the union of their wavelength
+        # points, plus points just outside each curve's ends where it
+        # drops to zero, so linear interpolation in this table gives
+        # exactly the same transmission as interpolating each curve, for
+        # all filters at once. Rows of zeros at wavelengths 0 and inf
+        # cover all other wavelengths, so no clipping is needed.
+        curves = [fs.filt_dict[filt] for filt in fs.filt_list]
+        knots = [c[:, 0] for c in curves]
+        knots += [np.nextafter(c[[0, -1], 0], [-np.inf, np.inf])
+                  for c in curves]
+        t_wavs = np.unique(np.concatenate(knots + [[0., np.inf]]))
+        t_table = np.zeros((t_wavs.shape[0], len(curves)))
+        for i, c in enumerate(curves):
+            t_table[:, i] = np.interp(t_wavs, c[:, 0], c[:, 1], left=0,
+                                      right=0)
+
+        # pix_weight (each line's integration weight in its pixel) is
+        # used by the PyTorch model (bagpipes.torch_fitting).
+        return {"fs": fs, "sel": sel, "ind": ind, "wavs": wavs,
+                "width": width, "pix_weight": fs.widths_wavs[ind]/width,
+                "igm": line_igm, "t_wavs": t_wavs, "t_table": t_table,
+                "t_dwavs": np.diff(t_wavs)}
+
+    def _line_photometry(self, lp, redshift):
+        """ The photometry through filter_set lp["fs"] (without unit
+        conversion) of the spectrum with the emission lines removed from
+        their pixels and instead added at their exact wavelengths (see
+        _setup_line_photometry). """
+
+        fs = lp["fs"]
+
+        # The spectrum without each line's flux density in its pixel.
+        n_wavs = self.wavelengths.shape[0]
+        line_pix = np.bincount(lp["ind"], lp["pix_lum"]/lp["width"], n_wavs)
+        phot = fs.get_photometry(self.spectrum_full
+                                 - self._spec_conv*line_pix, redshift)
+
+        # Filter transmission at each line's exact observed wavelength,
+        # interpolated between table rows j and j + 1, as one weighted
+        # sum over the rows used.
+        obs_wavs = lp["wavs"]*(1. + redshift)
+        t_wavs = lp["t_wavs"]
+        j = np.searchsorted(t_wavs, obs_wavs, side="right") - 1
+        frac = (obs_wavs - t_wavs[j])/lp["t_dwavs"][j]
+
+        weights = lp["exact_lum"]*lp["wavs"]
+        high = weights*frac
+        exact = (np.concatenate([weights - high, high])
+                 @ lp["t_table"][np.concatenate([j, j + 1])])
+
+        return phot + self._spec_conv*exact/fs._norm
+
     def _calculate_photometry(self, redshift, uvj=False):
         """ This method generates predictions for observed photometry.
         It resamples filter curves onto observed frame wavelengths and
@@ -525,14 +670,27 @@ class model_galaxy(object):
             unit_conv = None
 
         if uvj:
-            phot = self.uvj_filter_set.get_photometry(self.spectrum_full,
-                                                      redshift,
-                                                      unit_conv=unit_conv)
+            if self.nebular:
+                phot = self._line_photometry(self._line_phot_uvj, redshift)
+                phot /= (10**-29*2.9979*10**18
+                         / self.uvj_filter_set.eff_wavs**2)
+
+            else:
+                phot = self.uvj_filter_set.get_photometry(self.spectrum_full,
+                                                          redshift,
+                                                          unit_conv=unit_conv)
 
         else:
-            phot = self.filter_set.get_photometry(self.spectrum_full,
-                                                  redshift,
-                                                  unit_conv=unit_conv)
+            if self.nebular:
+                phot = self._line_photometry(self._line_phot, redshift)
+                if unit_conv == "cgs_to_mujy":
+                    phot /= (10**-29*2.9979*10**18
+                             / self.filter_set.eff_wavs**2)
+
+            else:
+                phot = self.filter_set.get_photometry(self.spectrum_full,
+                                                      redshift,
+                                                      unit_conv=unit_conv)
 
         if uvj:
             return phot

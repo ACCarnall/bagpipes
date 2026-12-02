@@ -1,4 +1,5 @@
 bagpipes/models/grids/*.fits
+bagpipes/models/grids/cache/
 ancillary_code/*
 examples/*
 

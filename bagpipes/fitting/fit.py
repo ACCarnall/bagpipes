@@ -7,6 +7,8 @@ import time
 import warnings
 import h5py
 import contextlib
+import zlib
+import hashlib
 
 from copy import deepcopy
 
@@ -32,7 +34,6 @@ try:
     from mpi4py import MPI
     rank = MPI.COMM_WORLD.Get_rank()
     size = MPI.COMM_WORLD.Get_size()
-    from mpi4py.futures import MPIPoolExecutor
 
 except ImportError:
     rank = 0
@@ -42,6 +43,40 @@ from .. import plotting
 
 from .fitted_model import fitted_model
 from .posterior import posterior
+
+# pocoMC fitters, kept between fits so that fitting many objects with the
+# same model and filters (e.g. a catalogue) only sets up the model once.
+_pocomc_fitters = {}
+
+
+def _get_pocomc_fitter(galaxy, fit_instructions, device=None, dtype=None):
+    """ Return a bagpipes.torch_fitting.pocomc_fit object for this galaxy,
+    reusing a previously set up one if the model, filters and spectral
+    wavelengths match. """
+
+    from ..torch_fitting import pocomc_fit
+
+    filters = str(list(galaxy.filt_list)) if galaxy.photometry_exists else None
+    spec_wavs = None
+    if galaxy.spectrum_exists:
+        spec_wavs = hashlib.sha1(np.ascontiguousarray(galaxy.spec_wavs,
+                                                      dtype=float)).hexdigest()
+
+    np.set_printoptions(threshold=10**7)
+    key = (str(fit_instructions), filters, spec_wavs, str(device), str(dtype))
+    np.set_printoptions(threshold=10**3)
+
+    if key in _pocomc_fitters:
+        fitter = _pocomc_fitters[key]
+        fitter.set_data(galaxy)
+
+    else:
+        _pocomc_fitters.clear()
+        fitter = pocomc_fit(galaxy, fit_instructions, device=device,
+                            dtype=dtype)
+        _pocomc_fitters[key] = fitter
+
+    return fitter
 
 
 def _read_multinest_data(filename):
@@ -135,10 +170,7 @@ class fit(object):
                                        n_samples=n_posterior)
 
             fit_info_str = file.attrs["fit_instructions"]
-            fit_info_str = fit_info_str.replace("array", "np.array")
-            fit_info_str = fit_info_str.replace("float", "np.float")
-            fit_info_str = fit_info_str.replace("np.np.", "np.")
-            self.fit_instructions = eval(fit_info_str)
+            self.fit_instructions = utils.parse_fit_instructions(fit_info_str)
 
             for k in file.keys():
                 self.results[k] = np.array(file[k])
@@ -154,7 +186,8 @@ class fit(object):
 
     def fit(self, verbose=False, n_live=400, use_MPI=True,
             sampler="multinest", n_eff=0, discard_exploration=False,
-            n_networks=4, pool=1):
+            n_networks=4, pool=1, n_particles=None, device=None,
+            dtype=None):
         """ Fit the specified model to the input galaxy data.
 
         Parameters
@@ -168,8 +201,17 @@ class fit(object):
             lead to unreliable results.
 
         sampler : string - optional
-            The sampler to use. Available options are "multinest" and
-            "nautilus".
+            The sampler to use. Available options are "multinest",
+            "nautilus" and "pocomc". "pocomc" uses the PyTorch version
+            of the model (bagpipes.torch_fitting) with the pocoMC
+            sampler (run as tempered sequential Monte Carlo with
+            random-walk moves and no normalising flow), and needs pocomc
+            installed. It supports fits to photometry and/or a spectrum
+            (with velocity dispersion, a resolution curve, and
+            polynomial_bayesian or polynomial_max_like calibration and
+            white_scaled noise models), with a subset of the model
+            options (see bagpipes.torch_fitting). It runs on one process
+            (on the CPU or GPU, see device), and doesn't use MPI.
 
         n_eff : float - optional
             Target minimum effective sample size. Only used by nautilus.
@@ -184,6 +226,21 @@ class fit(object):
         pool : int - optional
             Pool size used for parallelization. Only used by nautilus.
             MultiNest is parallelized with MPI.
+
+        n_particles : int - optional
+            pocoMC's effective number of particles (2048 by default).
+            Only used by pocomc, which also collects an effective sample
+            size of max(1024, 2*n_posterior) posterior samples.
+
+        device : str - optional
+            Where pocomc evaluates the model: "cpu" (the default) or
+            "gpu" (the Apple silicon GPU). Only used by pocomc.
+
+        dtype : str - optional
+            Precision of the PyTorch model, "float32" or "float64". By
+            default float32 on a GPU (which doesn't support float64) and
+            float64 on the CPU. float32 is faster, and accurate enough
+            for fitting. Only used by pocomc.
 
         """
         if "lnz" in list(self.results):
@@ -207,10 +264,11 @@ class fit(object):
             sampler = "multinest"
             print("Nautilus not available. Switching to MultiNest.")
 
-        elif sampler not in ["multinest", "nautilus"]:
+        elif sampler not in ["multinest", "nautilus", "pocomc"]:
             raise ValueError("Sampler {} not supported.".format(sampler))
 
-        elif not (multinest_available or nautilus_available):
+        elif (sampler != "pocomc"
+              and not (multinest_available or nautilus_available)):
             raise RuntimeError("No sampling algorithm could be loaded.")
 
         if rank == 0 or not use_MPI:
@@ -239,6 +297,21 @@ class fit(object):
 
                 n_sampler.run(verbose=verbose, n_eff=n_eff,
                               discard_exploration=discard_exploration)
+
+            elif sampler == "pocomc" and (rank == 0 or not use_MPI):
+                fitter = _get_pocomc_fitter(self.galaxy, self.fit_instructions,
+                                            device=device, dtype=dtype)
+
+                # A different but reproducible random seed for each object.
+                seed = zlib.crc32(str(self.galaxy.ID).encode())
+
+                # pocoMC collects at least twice as many effectively
+                # independent samples as the n_posterior drawn from them.
+                n_total = max(1024, 2*self.n_posterior)
+
+                pocomc_results = fitter.run(n_effective=n_particles or 2048,
+                                            n_total=n_total, seed=seed,
+                                            verbose=verbose)
 
             os.environ["PYTHONWARNINGS"] = ""
 
@@ -282,6 +355,13 @@ class fit(object):
                 self.results["lnz"] = n_sampler.log_z
                 self.results["lnz_err"] = 1.0 / np.sqrt(n_sampler.n_eff)
 
+            elif sampler == "pocomc":
+                samples2d = pocomc_results["samples2d"]
+                self.results["samples2d"] = samples2d
+                self.results["lnlike"] = pocomc_results["lnlike"]
+                self.results["lnz"] = pocomc_results["lnz"]
+                self.results["lnz_err"] = pocomc_results["lnz_err"]
+
             self.results["median"] = np.median(samples2d, axis=0)
             self.results["conf_int"] = np.percentile(self.results["samples2d"],
                                                      (16, 84), axis=0)
@@ -300,7 +380,8 @@ class fit(object):
 
             file.close()
 
-            os.system("rm " + self.fname + "*")
+            if sampler != "pocomc":  # no temporary files
+                os.system("rm " + self.fname + "*")
 
             self._print_results()
 
