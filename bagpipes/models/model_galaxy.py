@@ -284,6 +284,12 @@ class model_galaxy(object):
 
         self.model_comp = model_components
         self.sfh.update(model_components)
+        self.update_observables(model_components)
+
+    def update_observables(self, model_components):
+        """ Update the dust attenuation curve, full spectrum, spectrum, 
+        photometry and indices """
+        
         if self.agn_dust_atten:
             self.agn_dust_atten.update(model_components["agn_dust"])
 

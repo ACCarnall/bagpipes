@@ -38,15 +38,19 @@ class posterior(object):
 
     def __init__(self, galaxy, run=".", n_samples=500):
 
-        self.galaxy = galaxy
+        self.gal_list = gal_list
         self.run = run
         self.n_samples = n_samples
 
-        fname = "pipes/posterior/" + self.run + "/" + self.galaxy.ID + ".h5"
+        # assign orider to the galaxy objects
+        for i,gal in enumerate(self.gal_list):
+            gal.order = i+1
+
+        fname = "pipes/posterior/" + self.run + "/" + self.gal_list[0].ID + ".h5"
 
         # Check to see whether the object has been fitted.
         if not os.path.exists(fname):
-            raise IOError("Fit results not found for " + self.galaxy.ID + ".")
+            raise IOError("Fit results not found for " + self.gal_list[0].ID + ".")
 
         # Reconstruct the fitted model.
         file = h5py.File(fname, "r")
@@ -57,7 +61,7 @@ class posterior(object):
         fit_info_str = fit_info_str.replace("np.np.", "np.")
         self.fit_instructions = eval(fit_info_str)
 
-        self.fitted_model = fitted_model(self.galaxy, self.fit_instructions)
+        self.fitted_model = fitted_model(self.gal_list, self.fit_instructions)
 
         # 2D array of samples for the fitted parameters only.
         self.samples2d = np.array(file["samples2d"])
@@ -162,32 +166,34 @@ class posterior(object):
             return
 
         self.fitted_model._update_model_components(self.samples2d[0, :])
-        self.model_galaxy = model_galaxy(self.fitted_model.model_components,
-                                         filt_list=self.galaxy.filt_list,
-                                         spec_wavs=self.galaxy.spec_wavs,
-                                         index_list=self.galaxy.index_list,
-                                         spec_units=self.galaxy.out_units,
-                                         phot_units=self.galaxy.out_units)
+        self.model_gal_list = []
+        for gal in self.gal_list:
+            self.model_gal_list.append(
+                model_galaxy(
+                    self.fitted_model.model_components,
+                    filt_list=gal.filt_list,
+                    spec_wavs=gal.spec_wavs,
+                    index_list=gal.index_list,
+                    spec_units=gal.out_units,
+                    phot_units=gal.out_units
+                )
+            )
 
-        all_names = ["photometry", "spectrum", "spectrum_full", "uvj",
-                     "indices"]
+        general_quantities = ["uvj"]
 
-        all_model_keys = dir(self.model_galaxy)
-        quantity_names = [q for q in all_names if q in all_model_keys]
+        obs_specific_quantities = ["photometry", "spectrum", "spectrum_full", "indices"]
 
-        for q in quantity_names:
-            size = getattr(self.model_galaxy, q).shape[0]
+        # create empty arrays for quantities that are not specific to the observation
+        for q in general_quantities:
+            size = getattr(self.model_gal_list[0], q).shape[0]
             self.samples[q] = np.zeros((self.n_samples, size))
 
-        if self.galaxy.photometry_exists:
-            self.samples["chisq_phot"] = np.zeros(self.n_samples)
-
         if "dla" in list(self.fitted_model.model_components):
-            size = self.model_galaxy.spectrum_full.shape[0]
+            size = self.model_gal_list[0].spectrum_full.shape[0]
             self.samples["dla_transmission"] = np.zeros((self.n_samples, size))
 
         if "dust" in list(self.fitted_model.model_components):
-            size = self.model_galaxy.spectrum_full.shape[0]
+            size = self.model_gal_list[0].spectrum_full.shape[0]
             self.samples["dust_curve"] = np.zeros((self.n_samples, size))
 
         if "nebular" in list(self.fitted_model.model_components):
@@ -196,52 +202,74 @@ class posterior(object):
             line_post_dict = dict(zip(config.line_names, blank_arrays))
             self.samples["line_fluxes"] = line_post_dict
 
-        if "calib" in list(self.fitted_model.model_components):
-            size = self.model_galaxy.spectrum.shape[0]
-            self.samples["calib"] = np.zeros((self.n_samples, size))
+        # now create empty arrays for the quantities that are specific to the observation
+        for i,gal,model_gal in zip(range(len(self.gal_list)),self.gal_list,self.model_gal_list):
+            quantity_names = [q for q in obs_specific_quantities if q in dir(model_gal)]
 
-        if "noise" in list(self.fitted_model.model_components):
-            type = self.fitted_model.model_components["noise"]["type"]
-            if type.startswith("GP"):
-                size = self.model_galaxy.spectrum.shape[0]
-                self.samples["noise"] = np.zeros((self.n_samples, size))
+            for q in quantity_names:
+                size = getattr(model_gal, q).shape[0]
+                self.samples[f'{q}{i+1}'] = np.zeros((self.n_samples, size))
+
+            # commented chisq_phot out because this quantity is no longer saved
+            # per object in fitted_model._lnlike_phot, so it cannot be accessed
+            #if gal.photometry_exists:
+            #    self.samples["chisq_phot"] = np.zeros(self.n_samples)
+
+            if f"calib{i+1}" in list(self.fitted_model.model_components):
+                size = model_gal.spectrum.shape[0]
+                self.samples[f"calib{i+1}"] = np.zeros((self.n_samples, size))
+
+            if f"noise{i+1}" in list(self.fitted_model.model_components):
+                type = self.fitted_model.model_components[f"noise{i+1}"]["type"]
+                if type.startswith("GP"):
+                    size = model_gal.spectrum.shape[0]
+                    self.samples[f"noise{i+1}"] = np.zeros((self.n_samples, size))
 
         for i in range(self.n_samples):
             param = self.samples2d[self.indices[i], :]
             self.fitted_model._update_model_components(param)
             self.fitted_model.lnlike(param)
 
-            if self.galaxy.photometry_exists:
-                self.samples["chisq_phot"][i] = self.fitted_model.chisq_phot
-
+            # fill in values for quantities not specific to observation
+            
             if "dla" in list(self.fitted_model.model_components):
-                dla_trans = self.fitted_model.model_galaxy.dla_trans
+                dla_trans = self.fitted_model.model_gal.dla_trans
                 self.samples["dla_transmission"][i] = dla_trans
 
             if "dust" in list(self.fitted_model.model_components):
-                dust_curve = self.fitted_model.model_galaxy.dust_atten.A_cont
+                dust_curve = self.fitted_model.model_gal_list[0].dust_atten.A_cont
                 self.samples["dust_curve"][i] = dust_curve
 
             if "nebular" in list(self.fitted_model.model_components):
                 for key in config.line_names:
-                    line_flux = self.fitted_model.model_galaxy.line_fluxes[key]
+                    line_flux = self.fitted_model.model_gal_list[0].line_fluxes[key]
                     self.samples["line_fluxes"][key][i] = line_flux
 
-            if "calib" in list(self.fitted_model.model_components):
-                self.samples["calib"][i] = self.fitted_model.calib.model
+            for q in general_quantities:
+                self.samples[q][i] = getattr(self.fitted_model.model_gal_list[0], q)
 
-            if "noise" in list(self.fitted_model.model_components):
-                type = self.fitted_model.model_components["noise"]["type"]
-                if type.startswith("GP"):
-                    self.samples["noise"][i] = self.fitted_model.noise.mean()
+            # fill in values for quantities specific to observation
+            for j,gal,model_gal in zip(range(len(self.gal_list)),self.gal_list,self.model_gal_list):
+                quantity_names = [q for q in obs_specific_quantities if q in dir(model_gal)]
 
-            for q in quantity_names:
-                if q == "spectrum":
-                    spectrum = getattr(self.fitted_model.model_galaxy, q)[:, 1]
-                    self.samples[q][i] = spectrum
-                    continue
+                # if self.gal.photometry_exists:
+                #     self.samples["chisq_phot"][i] = self.fitted_model.chisq_phot
 
-                self.samples[q][i] = getattr(self.fitted_model.model_galaxy, q)
+                if f"calib{j+1}" in list(self.fitted_model.model_components):
+                    self.samples[f"calib{j+1}"][i] = gal.calib.model
+
+                if f"noise{j+1}" in list(self.fitted_model.model_components):
+                    type = self.fitted_model.model_components[f"noise{j+1}"]["type"]
+                    if type.startswith("GP"):
+                        self.samples[f"noise{j+1}"][i] = gal.noise.mean()
+
+                for q in quantity_names:
+                    if q == "spectrum":
+                        spectrum = getattr(self.fitted_model.model_gal_list[j], q)[:, 1]
+                        self.samples[f'{q}{j+1}'][i] = spectrum
+                        continue
+
+                    self.samples[f'{q}{j+1}'][i] = getattr(self.fitted_model.model_gal_list[j], q)
 
     def predict(self, filt_list=None, spec_wavs=None, spec_units="ergscma",
                 phot_units="ergscma", index_list=None):
