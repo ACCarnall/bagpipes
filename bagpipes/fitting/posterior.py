@@ -36,7 +36,7 @@ class posterior(object):
         The number of posterior samples to generate for each quantity.
     """
 
-    def __init__(self, galaxy, run=".", n_samples=500):
+    def __init__(self, gal_list, run=".", n_samples=500):
 
         self.gal_list = gal_list
         self.run = run
