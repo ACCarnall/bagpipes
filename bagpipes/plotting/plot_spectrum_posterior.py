@@ -10,242 +10,310 @@ except RuntimeError:
     pass
 
 from .general import *
-from .plot_galaxy import plot_galaxy, add_observed_photometry, add_observed_photometry_linear
+from .plot_galaxy import (plot_galaxy, add_observed_photometry,
+                          add_observed_photometry_linear)
 from .plot_spectrum import add_spectrum
 
 
 def plot_spectrum_posterior(fit, figsize=None, show=False, save=True):
-    """ 
-    Plots the fitted spectrum plot, including the input and posterior fitted spectrum, residuals and fitted GP noise (if applicable),
-    and photometry
+    """ Plot the observational data and posterior from a fit object.
+
+    If only photometry was fitted, this shows the observed and fitted
+    photometry, with the posterior model spectrum in the background.
+
+    If a spectrum was fitted, the figure has a main panel showing the
+    observed and fitted spectrum (and any photometry, and AGN
+    component), with smaller panels below showing the residuals, the
+    fitted Gaussian process noise (if fitted) and the calibration
+    polynomial (if fitted). If photometry was also fitted, a separate
+    panel at the bottom shows the observed and fitted photometry.
 
     Parameters
     ----------
-    fit : object
-        The bagpipes.fitting.fit object
-    figsize : tuple
-        Size of the figure
-    show : bool
-        Whether to show the figure during runtime.
-    save : bool
-        Whether to save the resulting figure. Save path is ./pipes/plots/[runID]/[galID]_fit.pdf
+    fit : bagpipes.fit
+        The fit object to plot.
+
+    figsize : tuple - optional
+        Size of the figure. By default, this depends on the number of
+        panels.
+
+    show : bool - optional
+        Whether to show the figure.
+
+    save : bool - optional
+        Whether to save the figure to pipes/plots/[run]/[ID]_fit.pdf.
+
+    Returns
+    -------
+    fig : matplotlib.figure.Figure
+
+    axes : list
+        The matplotlib axes. For photometry only fits, these are the
+        axes returned by plot_galaxy. Otherwise, they are the main
+        spectrum panel, the residual panel, then the noise and
+        calibration panels (if present), then the photometry panel
+        (if present).
     """
 
     fit.posterior.get_advanced_quantities()
 
     update_rcParams()
 
-    # check if AGN component is used in the fit, if yes, calculate the AGN spectrum
-    _cal_agn_spec(fit)
+    if not fit.galaxy.spectrum_exists:
+        fig, axes, y_scale = plot_galaxy(fit.galaxy, show=False,
+                                         return_y_scale=True)
 
-    # sort out how many panels are needed
-    # if only fitting photometry, there will be 1 panel
-    # if only fitting spectroscopy, there will be at least 2 panels: main panel and residual panel
-    # if correlated noise is turned on, add one additional panel to total 3
-    # if there is both spectroscopy and photometry, there will be 3 panels if without correlated noise, 4 if with
-    # if there is both spec and photo, and calib module is turned on, there will be 4 panels if without correlated noise, 5 if with
-    photo_panel = fit.galaxy.photometry_exists
-    spec_panel = fit.galaxy.spectrum_exists
-    noise_panel = 'noise' in fit.posterior.samples.keys()
-    calib_panel = 'calib' in fit.posterior.samples.keys()
+        add_photometry_posterior(fit, axes[-1], zorder=2,
+                                 y_scale=y_scale[-1])
+
+        _save_show(fit, fig, save, show)
+
+        return fig, axes
+
+    phot_panel = fit.galaxy.photometry_exists
+    noise_panel = "noise" in list(fit.posterior.samples)
+    calib_panel = "calib" in list(fit.posterior.samples)
 
     if tex_on:
         wavelength_label = "$\\lambda / \\mathrm{\\AA}$"
-        noise_label = "$P(\\Phi)$"
+        calib_label = "$P(\\lambda)$"
+
     else:
         wavelength_label = "lambda / A"
-        noise_label = "P(Phi)"
+        calib_label = "P(lambda)"
 
-    # Make the figure
-    axes = []
-    if photo_panel and not spec_panel:
-        # 1 panel, photo only
-        add_photometry_posterior(fit, ax[-1], zorder=2, y_scale=y_scale[-1])
+    # Set up the stack of spectroscopic panels, with no gaps between
+    # them, and a separate photometry panel below if needed.
+    names = ["spec", "res"]
+    if noise_panel:
+        names.append("noise")
 
-        if save:
-            plotpath = "pipes/plots/" + fit.run + "/" + fit.galaxy.ID + "_fit.pdf"
-            plt.savefig(plotpath, bbox_inches="tight")
-            plt.close(fig)
+    if calib_panel:
+        names.append("calib")
 
-        if show:
-            plt.show()
-            plt.close(fig)
+    # Panel heights are set at the end, once the y ranges are known.
+    ratios = [3] + [1]*(len(names) - 1)
+    user_figsize = figsize is not None
 
-        return fig, ax
+    if figsize is None:
+        figsize = (15, 1.2*np.sum(ratios) + 1.2*4*phot_panel)
 
-    elif not photo_panel and not noise_panel and not calib_panel:
-        # 2 panels, spec only
-        if figsize is None:
-            figsize = (15, 1.2*4)
-        fig = plt.figure(figsize=figsize)
-        gs = fig.add_gridspec(4, 1, hspace=0., wspace=0.)
-        ax_spec = plt.subplot(gs[:3])
-        ax_res = plt.subplot(gs[3])
-        axes = [ax_spec, ax_res]
+    fig = plt.figure(figsize=figsize)
 
-    elif not photo_panel and noise_panel and not calib_panel:
-        # 3 panels, spec only
-        if figsize is None:
-            figsize = (15, 1.2*5)
-        fig = plt.figure(figsize=figsize)
-        gs = fig.add_gridspec(5, 1, hspace=0., wspace=0.)
-        ax_spec = plt.subplot(gs[:3])
-        ax_res = plt.subplot(gs[3])
-        ax_noise = plt.subplot(gs[4])
-        axes = [ax_spec, ax_res, ax_noise]
-
-    elif photo_panel and not noise_panel and not calib_panel:
-        # 3 panels, spec + phot
-        if figsize is None:
-            figsize = (15, 1.2*8)
-        fig = plt.figure(figsize=figsize)
-        gs = fig.add_gridspec(8, 1, hspace=0., wspace=0.)
-        ax_spec = plt.subplot(gs[:3])
-        ax_res = plt.subplot(gs[3])
-        ax_phot = plt.subplot(gs[5:])
-        axes = [ax_spec, ax_res, ax_phot]
-
-    elif photo_panel and noise_panel and not calib_panel:
-        # 4 panels, spec + phot
-        if figsize is None:
-            figsize = (15, 1.2*9)
-        fig = plt.figure(figsize=figsize)
-        gs = fig.add_gridspec(9, 1, hspace=0., wspace=0.)
-        ax_spec = plt.subplot(gs[:3])
-        ax_res = plt.subplot(gs[3])
-        ax_noise = plt.subplot(gs[4])
-        ax_phot = plt.subplot(gs[6:])
-        axes = [ax_spec, ax_res, ax_noise, ax_phot]
-
-    elif photo_panel and not noise_panel and calib_panel:
-        # 4 panels, spec + phot
-        if figsize is None:
-            figsize = (15, 1.2*9)
-        fig = plt.figure(figsize=figsize)
-        gs = fig.add_gridspec(9, 1, hspace=0., wspace=0.)
-        ax_spec = plt.subplot(gs[:3])
-        ax_res = plt.subplot(gs[3])
-        ax_calib = plt.subplot(gs[4])
-        ax_phot = plt.subplot(gs[6:])
-        axes = [ax_spec, ax_res, ax_calib, ax_phot]
-
-    elif photo_panel and noise_panel and calib_panel:
-        # 5 panels, spec + phot
-        if figsize is None:
-            figsize = (15, 1.2*10)
-        fig = plt.figure(figsize=figsize)
-        gs = fig.add_gridspec(10, 1, hspace=0., wspace=0.)
-        ax_spec = plt.subplot(gs[:3])
-        ax_res = plt.subplot(gs[3])
-        ax_noise = plt.subplot(gs[4])
-        ax_calib = plt.subplot(gs[5])
-        ax_phot = plt.subplot(gs[7:])
-        axes = [ax_spec, ax_res, ax_noise, ax_calib, ax_phot]
+    if phot_panel:
+        outer = fig.add_gridspec(2, 1, height_ratios=[np.sum(ratios), 3],
+                                 hspace=0.3, top=1., bottom=0.)
+        spec_gs = outer[0].subgridspec(len(names), 1, height_ratios=ratios,
+                                       hspace=0.)
 
     else:
-        raise ValueError("figure creation failed, number of panels undetermined.")
-    
-    # if the code gets to this point, there must be a spec panel
+        spec_gs = fig.add_gridspec(len(names), 1, height_ratios=ratios,
+                                   hspace=0., top=1., bottom=0.)
 
-    # find wavelength indices that were masked by setting uncertaintites to very high in input data
-    spec_mask_ind = np.where(fit.galaxy.spectrum[:,2]>1)[0]
-    # obtain an uncertainty spectrum where those intentionally masked are set to nan
-    obs_noise_nan = fit.galaxy.spectrum[:,2].copy()
-    obs_noise_nan[obs_noise_nan>9e10] = np.nan
+    ax = {}
+    for i, name in enumerate(names):
+        ax[name] = fig.add_subplot(spec_gs[i],
+                                   sharex=(ax["spec"] if i else None))
 
-    # First plot the observational data
-    y_scale_spec = add_spectrum(fit.galaxy.spectrum, ax_spec, label='fitted obs spec')
-    # plot main median fitted spec line
-    add_spectrum_posterior(fit, ax_spec, y_scale=y_scale_spec, zorder=6)
-    # plot line for physical model spectrum
+    if phot_panel:
+        ax["phot"] = fig.add_subplot(outer[1])
+
+    spectrum = fit.galaxy.spectrum
+    wavs = spectrum[:, 0]
+
+    # Masked pixels have their uncertainties set to a very large value.
+    masked = ~np.isfinite(spectrum[:, 2]) | (spectrum[:, 2] > 1e50)
+    obs_noise = np.where(masked, np.nan, spectrum[:, 2])
+
+    # Main panel: observed spectrum, fitted spectrum, and the physical
+    # model before any calibration polynomial or GP noise is applied.
+    # Don't show masked pixels in the main panel.
+    shown = np.copy(spectrum)
+    shown[masked, 1:] = np.nan
+    ymax = 1.05*np.nanmax(spectrum[~masked, 1])
+    y_scale = add_spectrum(shown, ax["spec"], ymax=ymax,
+                           label=_tex("Observed spectrum"))
+    add_spectrum_posterior(fit, ax["spec"], zorder=6, y_scale=y_scale,
+                           label=_tex("Posterior model"))
+
     if noise_panel or calib_panel:
-        add_physical_spec(ax_spec, fit, y_scale_spec, color='magenta')
-    
-    if photo_panel:
-        # plot observed photometry
-        _ = add_observed_photometry_linear(fit.galaxy, ax_spec, y_scale=y_scale_spec)
-        y_scale_phot = add_observed_photometry(fit.galaxy, ax_phot)
-        # plot fitted photometry
-        add_photometry_posterior(fit, ax_phot, zorder=2, y_scale=y_scale_phot)
-    
-    # get non masked fluxes to adjust y limits
-    non_masked_obs_spec = np.delete(fit.galaxy.spectrum, spec_mask_ind, axis=0)
-    # fix y limits
-    if ax_spec.get_ylim()[0] < 0.9*min(non_masked_obs_spec[:,1])*10**-y_scale_spec:
-        ax_spec.set_ylim(bottom=0.9*min(non_masked_obs_spec[:,1])*10**-y_scale_spec)
-    if ax_spec.get_ylim()[1] > 1.1*max(non_masked_obs_spec[:,1])*10**-y_scale_spec:
-        ax_spec.set_ylim(top=1.1*max(non_masked_obs_spec[:,1])*10**-y_scale_spec)
-        
-    # plot AGN component if it is included in the fit
-    if 'agn' in fit.fit_instructions:
-        # set the ylim of ax_spec to start from 0, so we can plot the agn component near 0
-        ax_spec.set_ylim(bottom=0)
+        before = ("calibration and GP noise" if noise_panel and calib_panel
+                  else "GP noise" if noise_panel else "calibration")
+        add_physical_spec(ax["spec"], fit, y_scale=y_scale,
+                          label=_tex("Physical model (before " + before
+                                     + ")"))
 
-        agn_percentiles = np.percentile(fit.posterior.samples['agn_spectrum'],(16,50,84),axis=0)*10**-y_scale_spec
-        ax_spec.plot(fit.galaxy.spectrum[:,0], agn_percentiles[1],color="maroon", zorder=5)
-        ax_spec.fill_between(fit.galaxy.spectrum[:,0], agn_percentiles[0], agn_percentiles[2],
-                             color='pink', alpha=0.7, zorder=4)
-
-    # calculate residuals
-    residuals = get_residual_spec(fit, y_scale_spec)
-    # plot residuals
-    non_masked_res = np.delete(residuals, spec_mask_ind)
-    ax_res.axhline(0, color="black", ls="--", lw=1)
-    ax_res.plot(np.delete(fit.galaxy.spectrum[:,0], spec_mask_ind), non_masked_res, color="sandybrown", zorder=1)
-             
-    ax_res.set_ylabel('residual')
-    ax_res.set_ylim([1.1*min(non_masked_res), 1.1*max(non_masked_res)])
-
-    spec_xlim = [min(fit.galaxy.spectrum[:,0]),max(fit.galaxy.spectrum[:,0])]
-    ax_spec.set_xlim(spec_xlim)
-    ax_res.set_xlim(ax_spec.get_xlim())
-
-    # Plot the noise factor
     if noise_panel:
-        ax_noise.axhline(0, color="black", ls="--", lw=1)
-        
-        noise_percentiles = np.percentile(fit.posterior.samples['noise'],(16,50,84),axis=0)*10**-y_scale_spec
-        ax_noise.plot(fit.galaxy.spectrum[:,0], noise_percentiles[1],color="sandybrown", zorder=1)
-        ax_noise.fill_between(fit.galaxy.spectrum[:,0], noise_percentiles[0], noise_percentiles[2],
-                         color='navajowhite', zorder=-1)
-        ax_noise.set_xlim(ax_spec.get_xlim())
-        auto_x_ticks(ax_spec)
-        ax_noise.set_xlabel(wavelength_label)
-        ax_noise.set_ylabel('noise')
+        ax["spec"].legend(loc="lower right", fontsize=12, framealpha=1.)
 
-    # plot the calib factor
+    # Start the y axis at zero, and tighten the upper limit around the
+    # unmasked part of the spectrum.
+    good_flux = spectrum[~masked, 1]*10**-y_scale
+    top = ax["spec"].get_ylim()[1]
+    ax["spec"].set_ylim(0., min(top, 1.1*good_flux.max()))
+
+    if phot_panel:
+        add_observed_photometry_linear(fit.galaxy, ax["spec"],
+                                       y_scale=y_scale)
+        y_scale_phot = add_observed_photometry(fit.galaxy, ax["phot"])
+        add_photometry_posterior(fit, ax["phot"], zorder=2,
+                                 y_scale=y_scale_phot)
+
+    if "agn" in fit.fit_instructions:
+        agn = _agn_spectrum_samples(fit)*10**-y_scale
+        agn_post = np.percentile(agn, (16, 50, 84), axis=0)
+
+        ax["spec"].plot(wavs, agn_post[1], color="maroon", zorder=5)
+        ax["spec"].fill_between(wavs, agn_post[0], agn_post[2],
+                                color="pink", alpha=0.7, zorder=4,
+                                linewidth=0)
+
+    # Residual panel.
+    residuals = get_residual_spec(fit, y_scale)
+    residuals[masked] = np.nan
+
+    ax["res"].axhline(0., color="black", ls="--", lw=1)
+    ax["res"].plot(wavs, residuals, color="sandybrown", zorder=1)
+    _panel_label(ax["res"], "$\\mathrm{Residual}$")
+    unc_lines = add_obs_unc(fit, ax["res"], obs_noise, y_scale)
+    ax["res"].legend(loc="upper right", fontsize=11, framealpha=1.,
+                     ncol=len(unc_lines))
+    ax["res"].set_ylim(_padded_limits([residuals] + unc_lines))
+
+    # GP noise panel.
+    if noise_panel:
+        noise = np.percentile(fit.posterior.samples["noise"],
+                              (16, 50, 84), axis=0)*10**-y_scale
+
+        ax["noise"].axhline(0., color="black", ls="--", lw=1)
+        ax["noise"].plot(wavs, noise[1], color="sandybrown", zorder=1)
+        ax["noise"].fill_between(wavs, noise[0], noise[2],
+                                 color="navajowhite", zorder=-1, linewidth=0)
+        _panel_label(ax["noise"], "$\\mathrm{GP\\ noise}$")
+        unc_lines = add_obs_unc(fit, ax["noise"], obs_noise, y_scale)
+        ax["noise"].set_ylim(_padded_limits([noise] + unc_lines))
+
+    # Calibration polynomial panel.
     if calib_panel:
-        ax_calib.axhline(1, color="black", ls="--", lw=1)
+        calib = np.percentile(fit.posterior.samples["calib"],
+                              (16, 50, 84), axis=0)
 
-        calib_percentiles = np.percentile(fit.posterior.samples['calib'],(16,50,84),axis=0)
-        ax_calib.plot(fit.galaxy.spectrum[:,0], calib_percentiles[1],color="sandybrown", zorder=1)
-        ax_calib.fill_between(fit.galaxy.spectrum[:,0], calib_percentiles[0], calib_percentiles[2],
-                         color='navajowhite', zorder=-1)
-        ax_calib.set_xlim(ax_spec.get_xlim())
-        auto_x_ticks(ax_spec)
-        ax_calib.set_xlabel(wavelength_label)
-        ax_calib.set_ylabel(r'$P(\Phi)$')
+        ax["calib"].axhline(1., color="black", ls="--", lw=1)
+        ax["calib"].plot(wavs, calib[1], color="sandybrown", zorder=1)
+        ax["calib"].fill_between(wavs, calib[0], calib[2],
+                                 color="navajowhite", zorder=-1, linewidth=0)
+        ax["calib"].set_ylabel(calib_label, fontsize="small")
 
-    #recover masks on spectrum and plot them as gray bands in residual and other plots
-    if len(spec_mask_ind) > 0:
-        mask_edges = get_mask_edges(spec_mask_ind)
-        ylim = ax_res.get_ylim()
-        draw_vertical_mask_regions(ax_res, fit.galaxy.spectrum, mask_edges, limits=[-10,10])
-        ax_res.set_ylim(ylim)
-        if noise_panel:
-            ylim = ax_noise.get_ylim()
-            draw_vertical_mask_regions(ax_noise, fit.galaxy.spectrum, mask_edges, limits=[-10,10])
-            ax_noise.set_ylim(ylim)
-        if calib_panel:
-            ylim = ax_calib.get_ylim()
-            draw_vertical_mask_regions(ax_calib, fit.galaxy.spectrum, mask_edges, limits=[-10,10])
-            ax_calib.set_ylim(ylim)
+    # Shade masked regions.
+    for name in names:
+        draw_vertical_mask_regions(ax[name], wavs, masked)
 
-    # plot observational uncertainty along residuals and noise
-    add_obs_unc(fit, ax_res, obs_noise_nan, y_scale_spec, freeze_ylims=True)
-    if noise_panel:
-        add_obs_unc(fit, ax_noise, obs_noise_nan, y_scale_spec, freeze_ylims=True)
+    # Only the bottom spectroscopic panel gets x tick labels.
+    ax["spec"].set_xlim(wavs.min(), wavs.max())
+    for name in names[:-1]:
+        ax[name].tick_params(labelbottom=False)
+        ax[name].set_xlabel("")
 
+    auto_x_ticks(ax[names[-1]])
+    ax[names[-1]].set_xlabel(wavelength_label)
+
+    # Make the spectrum, residual and noise panels (which share the same
+    # y units) have the same vertical scale. The spectrum panel is
+    # 3.6 inches tall by default, but made taller (up to 6 inches) if
+    # needed to keep the residual panel at least 1 inch tall. The
+    # calibration panel has its own units, so is always 1.2 inches.
+    def y_range(name):
+        return np.diff(ax[name].get_ylim())[0]
+
+    unit_height = 1.2
+    inches_per_unit = 3*unit_height/y_range("spec")
+    inches_per_unit = max(inches_per_unit, 1./y_range("res"))
+    inches_per_unit = min(inches_per_unit, 6./y_range("spec"))
+    heights = []
+    for name in names:
+        if name == "calib":
+            heights.append(unit_height)
+
+        else:
+            heights.append(y_range(name)*inches_per_unit)
+
+    spec_gs.set_height_ratios(heights)
+
+    if phot_panel:
+        outer.set_height_ratios([np.sum(heights), 4*unit_height])
+
+    if not user_figsize:
+        fig.set_size_inches(figsize[0],
+                            np.sum(heights) + 4*unit_height*phot_panel)
+
+    for axis in ax.values():
+        axis.set_position(axis.get_subplotspec().get_position(fig))
+
+    # Stop tick labels on neighbouring panels overlapping, using fewer
+    # ticks on thinner panels, and only the zero line on very thin ones.
+    for name in names[1:]:
+        height = ax[name].get_position().height*fig.get_size_inches()[1]
+        if height < 0.6:
+            ax[name].set_yticks([1. if name == "calib" else 0.])
+
+        else:
+            nbins = max(2, int(height/0.3))
+            locator = mpl.ticker.MaxNLocator(nbins=nbins)
+            low, high = ax[name].get_ylim()
+            margin = 0.15*(high - low)
+            ticks = locator.tick_values(low, high)
+            ax[name].set_yticks(ticks[(ticks > low + margin)
+                                      & (ticks < high - margin)])
+            ax[name].set_ylim(low, high)
+
+    # The main panel's y label also applies to the residual and noise
+    # panels, so centre it on all three, to the left of their tick
+    # labels. The calibration panel's label is aligned with it.
+    flux_names = [name for name in names if name != "calib"]
+    fig.canvas.draw()
+    renderer = fig.canvas.get_renderer()
+    left = min(ax[name].yaxis.get_tightbbox(renderer).x0
+               for name in flux_names
+               if ax[name].yaxis.get_tightbbox(renderer) is not None)
+
+    spec_box = ax["spec"].get_window_extent()
+    bottom = ax[flux_names[-1]].get_window_extent().y0
+    to_axes = ax["spec"].transAxes.inverted()
+    x, y_top = to_axes.transform((left, spec_box.y1))
+    _, y_bottom = to_axes.transform((left, bottom))
+
+    ax["spec"].yaxis.set_label_coords(x - 0.005, (y_top + y_bottom)/2.)
+    ax["spec"].yaxis.label.set_horizontalalignment("center")
+    ax["spec"].yaxis.label.set_verticalalignment("bottom")
+
+    if calib_panel:
+        ax["calib"].yaxis.set_label_coords(x - 0.005, 0.5)
+        ax["calib"].yaxis.label.set_verticalalignment("bottom")
+
+    axes = [ax[name] for name in names]
+    if phot_panel:
+        axes.append(ax["phot"])
+
+    _save_show(fit, fig, save, show)
+
+    return fig, axes
+
+
+def _tex(text):
+    """ Format text to match the other (LaTeX) labels. """
+
+    return "$\\mathrm{" + text.replace(" ", "\\ ") + "}$"
+
+
+def _panel_label(ax, label):
+    """ Label a small panel with text in its top left corner. """
+
+    ax.text(0.005, 0.92, label, transform=ax.transAxes, ha="left",
+            va="top", fontsize=14, zorder=10,
+            bbox=dict(facecolor="white", edgecolor="none", pad=1.))
+
+
+def _save_show(fit, fig, save, show):
     if save:
         plotpath = "pipes/plots/" + fit.run + "/" + fit.galaxy.ID + "_fit.pdf"
         plt.savefig(plotpath, bbox_inches="tight")
@@ -254,18 +322,16 @@ def plot_spectrum_posterior(fit, figsize=None, show=False, save=True):
     if show:
         plt.show()
         plt.close(fig)
-    
-    return fig, axes
 
 
 def add_photometry_posterior(fit, ax, zorder=4, y_scale=None, color1=None,
                              color2=None, skip_no_obs=False,
                              background_spectrum=True, label=None):
 
-    if color1 == None:
+    if color1 is None:
         color1 = "navajowhite"
 
-    if color2 == None:
+    if color2 is None:
         color2 = "darkorange"
 
     mask = (fit.galaxy.photometry[:, 1] > 0.)
@@ -318,7 +384,8 @@ def add_photometry_posterior(fit, ax, zorder=4, y_scale=None, color1=None,
             ax.scatter(wav_array, phot_1sig, color=color2,
                        zorder=zorder, alpha=0.05, s=100, rasterized=True)
 
-def add_spectrum_posterior(fit, ax, zorder=4, y_scale=None):
+
+def add_spectrum_posterior(fit, ax, zorder=4, y_scale=None, label=None):
 
     ymax = 1.05*np.max(fit.galaxy.spectrum[:, 1])
 
@@ -336,89 +403,124 @@ def add_spectrum_posterior(fit, ax, zorder=4, y_scale=None):
 
     post = np.percentile(spec_post, (16, 50, 84), axis=0).T*10**-y_scale
 
-    ax.plot(wavs, post[:, 1], color="sandybrown", zorder=zorder, lw=1.5)
+    ax.plot(wavs, post[:, 1], color="sandybrown", zorder=zorder, lw=1.5,
+            label=label)
     ax.fill_between(wavs, post[:, 0], post[:, 2], color="sandybrown",
                     zorder=zorder, alpha=0.75, linewidth=0)
 
-def get_mask_edges(spec_mask_ind):
-    # get the edges in wavelength for each mask in the spectrum,
-    # used for making vertical gray bands in panels
-    mask_edges = [[spec_mask_ind[0]],[]]
-    for i,indi in enumerate(spec_mask_ind[:-1]):
-        if spec_mask_ind[i+1] - indi > 1:
-            mask_edges[1].append(indi)
-            mask_edges[0].append(spec_mask_ind[i+1])
-    mask_edges[1].append(spec_mask_ind[-1])
-    mask_edges = np.array(mask_edges).T
-    
-    return mask_edges
-    
-def draw_vertical_mask_regions(ax, spectrum, mask_edges, limits=[-1,1], color='lightgray'):
-    # draw the vertical gray bands in panels for spec masks
-    for [mask_min, mask_max] in mask_edges:
-        ax.fill_between([spectrum[:,0][mask_min], spectrum[:,0][mask_max]],
-                         [limits[0]]*2, [limits[1]]*2, color=color, zorder=2)
-                         
+
+def draw_vertical_mask_regions(ax, wavs, masked, color="lightgray"):
+    """ Shade the masked regions of a spectrum on the passed axes. """
+
+    if not np.any(masked):
+        return
+
+    edges = np.diff(np.r_[0, masked.astype(int), 0])
+    starts = np.where(edges == 1)[0]
+    ends = np.where(edges == -1)[0] - 1
+
+    for start, end in zip(starts, ends):
+        ax.axvspan(wavs[start], wavs[end], color=color, zorder=2, lw=0)
+
+
 def get_residual_spec(fit, y_scale):
-    # calculate the residual spectrum
+    """ The observed spectrum minus the posterior median fitted
+    spectrum (including any calibration polynomial and GP noise). """
+
     spec_post = np.copy(fit.posterior.samples["spectrum"])
-    
-    if "calib" in fit.posterior.samples.keys():
+
+    if "calib" in list(fit.posterior.samples):
         spec_post /= fit.posterior.samples["calib"]
-    if "noise" in fit.posterior.samples.keys():
+
+    if "noise" in list(fit.posterior.samples):
         spec_post += fit.posterior.samples["noise"]
-        
+
     post_median = np.median(spec_post, axis=0)
 
-    residuals = (fit.galaxy.spectrum[:,1] - post_median)*10**-y_scale
-    
-    return residuals
+    return (fit.galaxy.spectrum[:, 1] - post_median)*10**-y_scale
 
-def add_physical_spec(ax, fit, y_scale=None, color='magenta', lw=1.0, label=None):
-    ymax = 1.05*np.max(fit.galaxy.spectrum[:, 1])
+
+def add_physical_spec(ax, fit, y_scale=None, color="magenta", lw=1.,
+                      label=None):
+    """ Plot the posterior median model spectrum before any calibration
+    polynomial or GP noise is applied. """
 
     if not y_scale:
+        ymax = 1.05*np.max(fit.galaxy.spectrum[:, 1])
         y_scale = float(int(np.log10(ymax))-1)
 
-    post_physical_median = np.median(fit.posterior.samples["spectrum"], axis=0)
-    ax.plot(fit.galaxy.spectrum[:, 0], post_physical_median*10**-y_scale, color=color, lw=lw, zorder=4, label=label)
+    post_median = np.median(fit.posterior.samples["spectrum"], axis=0)
+    ax.plot(fit.galaxy.spectrum[:, 0], post_median*10**-y_scale,
+            color=color, lw=lw, zorder=4, label=label)
+
 
 def add_obs_unc(fit, ax, obs_noise, y_scale, freeze_ylims=False):
-    """ adds observational uncertainty lines to the residual and noise panels. Also checks if it has GP:scaling free parameter, if it has, also adds in a scaled obs unc version """
-    ax.plot(fit.galaxy.spectrum[:,0], obs_noise*10**-y_scale,
-            color='steelblue', lw=1, zorder=4, label='obs noise')
+    """ Plot the observational uncertainties on the passed axes, and
+    the scaled uncertainties if the noise scaling was fitted. Returns
+    a list of the plotted lines' y values. """
+
+    wavs = fit.galaxy.spectrum[:, 0]
     ylims = ax.get_ylim()
-    if 'noise:scaling' in fit.posterior.samples.keys():
-        median_noise_scale = np.median(fit.posterior.samples['noise:scaling'])
-        ax.plot(fit.galaxy.spectrum[:,0], obs_noise*median_noise_scale*10**-y_scale,
-                color='cyan', lw=1, zorder=4, ls='--', label='scaled obs noise')
+
+    lines = [obs_noise*10**-y_scale]
+    ax.plot(wavs, lines[0], color="steelblue", lw=1, zorder=4,
+            label=_tex("Observed uncertainty"))
+
+    if "noise:scaling" in list(fit.posterior.samples):
+        scaling = np.median(fit.posterior.samples["noise:scaling"])
+        lines.append(lines[0]*scaling)
+        ax.plot(wavs, lines[1], color="cyan", lw=1, zorder=4, ls="--",
+                label=_tex("Scaled uncertainty"))
+
     if freeze_ylims:
         ax.set_ylim(ylims)
 
-# make better plot_spec with AGN component as share axis in the top panel but with same scale
-def _cal_agn_spec(fit):
-    # check if AGN component is used in the fit, if yes, calculate the AGN spectrum
-    if 'agn' in fit.fit_instructions:
-        agn_spectrum = np.zeros((fit.posterior.n_samples, len(fit.galaxy.spec_wavs)))
-        m = fit.posterior.fitted_model.model_galaxy
-        agn_comp = m.model_comp["agn"].copy()
-        
-        for i in range(fit.posterior.n_samples):
-            # build the agn model comp dictionary
-            for param in fit.fitted_model.params:
-                if param.split(':')[0] == 'agn':
-                    agn_comp[param.split(':')[1]] = fit.posterior.samples[param][i]
-                    
-            m.agn.update(agn_comp)
+    return lines
 
-            agn_spec = m.agn.spectrum
-            agn_spec *= m.igm.trans(fit.posterior.samples["redshift"][i])
 
-            # interpolate raw AGN spectrum onto observed wavelength grid
-            zplus1 = (fit.posterior.samples["redshift"][i] + 1.)
-            agn_interp = np.interp(m.spec_wavs, m.agn.wavelengths*zplus1,
-                                    agn_spec/zplus1, left=0, right=0)
-            agn_spectrum[i,:] = agn_interp
+def _padded_limits(arrays, pad=0.25):
+    """ y limits enclosing the passed arrays (and zero), with a margin
+    of pad times the range above and below. """
 
-        # add AGN spectrum to posterior samples
-        fit.posterior.samples['agn_spectrum'] = agn_spectrum
+    low = min(0., np.min([np.nanmin(a) for a in arrays]))
+    high = max(0., np.max([np.nanmax(a) for a in arrays]))
+    margin = pad*(high - low)
+
+    return low - margin, high + margin
+
+
+def _agn_spectrum_samples(fit):
+    """ The AGN contribution to the fitted spectrum for each posterior
+    sample, calculated in the same way as in model_galaxy (including
+    any AGN dust attenuation and the calibration polynomial). """
+
+    if "agn_spectrum" in list(fit.posterior.samples):
+        return fit.posterior.samples["agn_spectrum"]
+
+    post = fit.posterior
+    fitted_model = post.fitted_model
+    m = fitted_model.model_galaxy
+    agn = np.zeros((post.n_samples, fit.galaxy.spectrum.shape[0]))
+
+    for i in range(post.n_samples):
+        fitted_model._update_model_components(post.samples2d[post.indices[i]])
+        comp = fitted_model.model_components
+
+        m.agn.update(comp["agn"])
+        agn_spec = m.agn.spectrum*m.igm.trans(comp["redshift"])
+
+        if m.agn_dust_atten:
+            m.agn_dust_atten.update(comp["agn_dust"])
+            A_cont = m.agn_dust_atten.A_cont
+            agn_spec *= 10**(-comp["agn_dust"]["Av"]*A_cont/2.5)
+
+        zplus1 = comp["redshift"] + 1.
+        agn[i] = np.interp(m.spec_wavs, m.wavelengths*zplus1,
+                           agn_spec/zplus1, left=0, right=0)
+
+    if "calib" in list(post.samples):
+        agn /= post.samples["calib"]
+
+    post.samples["agn_spectrum"] = agn
+
+    return agn
