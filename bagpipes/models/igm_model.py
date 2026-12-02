@@ -29,7 +29,15 @@ class igm(object):
     def __init__(self, wavelengths):
         self.wavelengths = wavelengths
 
-        self.grid = self._resample_in_wavelength()
+        # Store the grid in memory as (redshift, wavelength) so that the
+        # two redshifts used for interpolation are contiguous rows, but
+        # keep the same (wavelength, redshift) indexing order.
+        self.grid = np.ascontiguousarray(self._resample_in_wavelength().T).T
+
+        # Most recent redshift and transmission, re-used if the redshift
+        # does not change (e.g. when fitting at fixed redshift).
+        self._cached_redshift = None
+        self._cached_trans = None
 
     def _resample_in_wavelength(self):
         """ Resample the raw grid to the input wavelengths. """
@@ -51,7 +59,11 @@ class igm(object):
         return grid
 
     def trans(self, redshift):
-        """ Get the IGM transmission at a given redshift. """
+        """ Get the IGM transmission at a given redshift. The returned
+        array is cached, so should not be modified in place. """
+
+        if redshift == self._cached_redshift:
+            return self._cached_trans
 
         redshift_mask = (config.igm_redshifts < redshift)
         zred_ind = config.igm_redshifts[redshift_mask].shape[0]
@@ -64,7 +76,10 @@ class igm(object):
             zred_ind += 1
             zred_fact = 0.
 
-        weights = np.array([1. - zred_fact, zred_fact])
-        igm_trans = np.sum(weights*self.grid[:, zred_ind-1:zred_ind+1], axis=1)
+        igm_trans = ((1. - zred_fact)*self.grid[:, zred_ind-1]
+                     + zred_fact*self.grid[:, zred_ind])
+
+        self._cached_redshift = redshift
+        self._cached_trans = igm_trans
 
         return igm_trans
