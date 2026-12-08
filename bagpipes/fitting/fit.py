@@ -234,7 +234,8 @@ class fit(object):
 
         device : str - optional
             Where pocomc evaluates the model: "cpu" (the default) or
-            "gpu" (the Apple silicon GPU). Only used by pocomc.
+            "gpu" (the GPU: tested only on Apple silicon, but should
+            also work on NVIDIA GPUs). Only used by pocomc.
 
         dtype : str - optional
             Precision of the PyTorch model, "float32" or "float64". By

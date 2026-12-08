@@ -267,7 +267,8 @@ class fit_catalogue(object):
 
         device : str - optional
             Where the pocomc sampler evaluates the model: "cpu" (the
-            default) or "gpu" (the Apple silicon GPU).
+            default) or "gpu" (the GPU: tested only on Apple silicon,
+            but should also work on NVIDIA GPUs).
 
         dtype : str - optional
             Precision of the PyTorch model, "float32" or "float64". By

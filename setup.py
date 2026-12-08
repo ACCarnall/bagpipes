@@ -11,7 +11,7 @@ with open(path.join(here, 'README.rst'), encoding='utf-8') as f:
 setup(
     name='bagpipes',
 
-    version='1.4.1',
+    version='1.5.0',
 
     description='Galaxy spectral fitting',
 

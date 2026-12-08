@@ -149,7 +149,8 @@ class photometric_model(object):
 
     device : str - optional
         Where to evaluate the model, "cpu" (the default) or "gpu" (the
-        Apple silicon GPU). The default can be set with the
+        GPU: tested only on Apple silicon, but should also work on NVIDIA
+        GPUs). The default can be set with the
         BAGPIPES_TORCH_DEVICE environment variable.
 
     dtype : torch.dtype or str - optional
