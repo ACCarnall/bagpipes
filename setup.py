@@ -25,7 +25,7 @@ setup(
 
     packages=["bagpipes", "bagpipes.fitting", "bagpipes.catalogue",
               "bagpipes.models", "bagpipes.filters", "bagpipes.input",
-              "bagpipes.plotting", "bagpipes.models.making", "bagpipes.moons",
+              "bagpipes.plotting", "bagpipes.models.making",
               "bagpipes.torch_fitting"],
 
     include_package_data=True,
