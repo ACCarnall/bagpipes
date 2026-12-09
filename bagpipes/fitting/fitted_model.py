@@ -30,18 +30,32 @@ class fitted_model(object):
         likelihood calls.
     """
 
-    def __init__(self, galaxy, fit_instructions, time_calls=False):
+    def __init__(self, gal_list, fit_instructions, time_calls=False):
 
-        self.galaxy = galaxy
+        self.gal_list = gal_list
         self.fit_instructions = deepcopy(fit_instructions)
         self.model_components = deepcopy(fit_instructions)
         self.time_calls = time_calls
+
+        # assign orider to the galaxy objects
+        for i,gal in enumerate(self.gal_list):
+            gal.order = i+1
+            # precompute some if statements for lnlike speedup
+            gal.r_curve_key = f"R_curve{gal.order}"
+            gal.calib_key = f"calib{gal.order}"
+            gal.noise_key = f"noise{gal.order}"
+            gal.has_r_curve = gal.r_curve_key in self.fit_instructions
+            gal.has_calib = gal.calib_key in self.fit_instructions
+            gal.has_noise = gal.noise_key in self.fit_instructions
 
         self._set_constants()
         self._process_fit_instructions()
 
         self.prior = prior(self.limits, self.pdfs, self.hyper_params)
-        self.model_galaxy = None
+        self.model_gal_list = None
+
+        # create a shared sfh object stored here to avoid repeating sfh calculations
+        self.shared_sfh = None
 
         if self.time_calls:
             self.times = np.zeros(1000)
@@ -115,20 +129,21 @@ class fitted_model(object):
     def _set_constants(self):
         """ Calculate constant factors used in the lnlike function. """
 
-        if self.galaxy.photometry_exists:
-            log_error_factors = np.log(2*np.pi*self.galaxy.photometry[:, 2]**2)
-            self.K_phot = -0.5*np.sum(log_error_factors)
-            self.inv_sigma_sq_phot = 1./self.galaxy.photometry[:, 2]**2
-
-        if self.galaxy.line_labels is not None:
-            log_error_factors = np.log(2*np.pi*self.galaxy.line_fluxes[:, 1]**2)
-            self.K_lines = -0.5*np.sum(log_error_factors)
-            self.inv_sigma_sq_lines = 1./self.galaxy.line_fluxes[:, 1]**2
-
-        if self.galaxy.index_list is not None:
-            log_error_factors = np.log(2*np.pi*self.galaxy.indices[:, 1]**2)
-            self.K_ind = -0.5*np.sum(log_error_factors)
-            self.inv_sigma_sq_ind = 1./self.galaxy.indices[:, 1]**2
+        for gal in self.gal_list:
+            if gal.photometry_exists:
+                log_error_factors = np.log(2*np.pi*gal.photometry[:, 2]**2)
+                gal.K_phot = -0.5*np.sum(log_error_factors)
+                gal.inv_sigma_sq_phot = 1./gal.photometry[:, 2]**2
+        
+            if gal.line_labels is not None:
+                log_error_factors = np.log(2*np.pi*gal.line_fluxes[:, 1]**2)
+                gal.K_lines = -0.5*np.sum(log_error_factors)
+                gal.inv_sigma_sq_lines = 1./gal.line_fluxes[:, 1]**2
+        
+            if gal.index_list is not None:
+                log_error_factors = np.log(2*np.pi*gal.indices[:, 1]**2)
+                gal.K_ind = -0.5*np.sum(log_error_factors)
+                gal.inv_sigma_sq_ind = 1./gal.indices[:, 1]**2
 
     def lnlike(self, x, ndim=0, nparam=0):
         """ Returns the log-likelihood for a given parameter vector. """
@@ -142,34 +157,65 @@ class fitted_model(object):
         # Update the model_galaxy with the parameters from the sampler.
         self._update_model_components(x)
 
-        if self.model_galaxy is None:
-            self.model_galaxy = model_galaxy(self.model_components,
-                                             filt_list=self.galaxy.filt_list,
-                                             spec_wavs=self.galaxy.spec_wavs,
-                                             index_list=self.galaxy.index_list,
-                                             spec_units=self.galaxy.out_units,
-                                             phot_units=self.galaxy.out_units)
+        if self.shared_sfh is None:
+        self.shared_sfh = star_formation_history(self.model_components)
 
-        self.model_galaxy.update(self.model_components)
-
-        # Return zero likelihood if SFH is older than the universe.
-        if self.model_galaxy.sfh.unphysical:
-            self.chisq_phot = np.nan
+        # check if SFH is older than the universe, if yes, return zero
+        self.shared_sfh.update(self.model_components)
+        if self.shared_sfh.unphysical:
             return -9.99*10**99
+
+        if self.model_gal_list is None:
+            # build a model galaxy for each instance in self.gal_list
+            self.model_gal_list = []
+            for gal in self.gal_list:
+                if gal.has_r_curve:
+                    # adjust R_curve key
+                    model_comp = self.model_components.copy()
+                    model_comp['R_curve'] = model_comp.pop(gal.r_curve_key)
+                else:
+                    model_comp = self.model_components
+                self.model_gal_list.append(
+                    model_galaxy(
+                        model_comp,
+                        filt_list = gal.filt_list,
+                        spec_wavs = gal.spec_wavs,
+                        index_list = gal.index_list,
+                        spec_units = gal.out_units,
+                        phot_units = gal.out_units
+                    )
+                )
+
+        for gal,model_gal in zip(self.gal_list, self.model_gal_list):
+            if gal.has_r_curve:
+                # adjust R_curve key
+                model_comp = self.model_components.copy()
+                model_comp['R_curve'] = model_comp.pop(gal.r_curve_key)
+            else:
+                model_comp = self.model_components
+
+            # replace model sfh with shared_sfh
+            model_gal.sfh = self.shared_sfh
+            # only need to update observables
+            model_gal.model_comp = model_comp
+            model_gal.update_observables(model_comp)
 
         lnlike = 0.
 
-        if self.galaxy.spectrum_exists and self.galaxy.index_list is None:
-            lnlike += self._lnlike_spec()
+        # loop through each instance in self.gal_list and sum the lnlike
+        for gal,model_gal in zip(self.gal_list, self.model_gal_list):
 
-        if self.galaxy.photometry_exists:
-            lnlike += self._lnlike_phot()
-
-        if self.galaxy.line_labels is not None:
-            lnlike += self._lnlike_line_fluxes()
-
-        if self.galaxy.index_list is not None:
-            lnlike += self._lnlike_indices()
+            if gal.spectrum_exists and gal.index_list is None:
+                lnlike += self._lnlike_spec(gal, model_gal)
+        
+            if gal.photometry_exists:
+                lnlike += self._lnlike_phot(gal, model_gal)
+        
+            if gal.line_labels is not None:
+                lnlike += self._lnlike_line_fluxes(gal, model_gal)
+        
+            if gal.index_list is not None:
+                lnlike += self._lnlike_indices(gal, model_gal)
 
         # Return zero likelihood if lnlike = nan (something went wrong).
         if np.isnan(lnlike):
@@ -192,88 +238,88 @@ class fitted_model(object):
 
         return lnlike
 
-    def _lnlike_phot(self):
+    def _lnlike_phot(self, gal, model_gal):
         """ Calculates the log-likelihood for photometric data. """
 
-        diff = (self.galaxy.photometry[:, 1] - self.model_galaxy.photometry)**2
-        self.chisq_phot = np.sum(diff*self.inv_sigma_sq_phot)
+        diff = (gal.photometry[:, 1] - model_gal.photometry)**2
+        chisq_phot = np.sum(diff*gal.inv_sigma_sq_phot)
 
-        return self.K_phot - 0.5*self.chisq_phot
+        return gal.K_phot - 0.5*chisq_phot
 
-    def _lnlike_spec(self):
+    def _lnlike_spec(self, gal, model_gal):
         """ Calculates the log-likelihood for spectroscopic data. This
         includes options for fitting flexible spectral calibration and
         covariant noise models. """
 
         # Optionally divide the model by a polynomial for calibration.
-        if "calib" in list(self.fit_instructions):
-            self.calib = calib_model(self.model_components["calib"],
-                                     self.galaxy.spectrum,
-                                     self.model_galaxy.spectrum)
+        if gal.has_calib:
+            gal.calib = calib_model(self.model_components[gal.calib_key],
+                                    gal.spectrum,
+                                    model_gal.spectrum)
 
-            model = self.model_galaxy.spectrum[:, 1]/self.calib.model
+            model = model_gal.spectrum[:, 1]/gal.calib.model
 
         else:
-            model = self.model_galaxy.spectrum[:, 1]
+            model = model_gal.spectrum[:, 1]
 
         # Calculate differences between model and observed spectrum
-        diff = (self.galaxy.spectrum[:, 1] - model)
+        diff = (gal.spectrum[:, 1] - model)
 
-        if "noise" in list(self.fit_instructions):
-            if self.galaxy.spec_cov is not None:
+        if gal.has_noise:
+            if gal.spec_cov is not None:
                 raise ValueError("Noise modelling is not currently supported "
-                                 "with manually specified covariance matrix.")
+                                "with manually specified covariance matrix.")
 
-            self.noise = noise_model(self.model_components["noise"],
-                                     self.galaxy, model)
+            gal.noise = noise_model(self.model_components[gal.noise_key],
+                                    gal, model)
         else:
-            self.noise = noise_model({}, self.galaxy, model)
+            gal.noise = noise_model({}, gal, model)
 
         #
-        if self.noise.corellated:
-            lnlike_spec = self.noise.gp.lnlikelihood(self.noise.diff)
+        if gal.noise.corellated:
+            lnlike_spec = gal.noise.gp.lnlikelihood(gal.noise.diff)
 
             return lnlike_spec
 
         else:
             # Allow for calculation of chi-squared with direct input
             # covariance matrix - experimental!
-            if self.galaxy.spec_cov is not None:
-                diff_cov = np.dot(diff.T, self.galaxy.spec_cov_inv)
-                self.chisq_spec = np.dot(diff_cov, diff)
+            if gal.spec_cov is not None:
+                diff_cov = np.dot(diff.T, gal.spec_cov_inv)
+                chisq_spec = np.dot(diff_cov, diff)
 
-                return -0.5*self.chisq_spec
+                return -0.5*chisq_spec
 
-            self.chisq_spec = np.sum(self.noise.inv_var*diff**2)
+            chisq_spec = np.sum(gal.noise.inv_var*diff**2)
 
-            if "noise" in list(self.fit_instructions):
-                c_spec = -np.log(self.model_components["noise"]["scaling"])
-                K_spec = self.galaxy.spectrum.shape[0]*c_spec
+            if gal.has_noise:
+                c_spec = -np.log(self.model_components[gal.noise_key]["scaling"])
+                K_spec = gal.spectrum.shape[0]*c_spec
 
             else:
                 K_spec = 0.
 
-            return K_spec - 0.5*self.chisq_spec
+            return K_spec - 0.5*chisq_spec
 
-    def _lnlike_line_fluxes(self):
+    def _lnlike_line_fluxes(self, gal, model_gal):
         """ Calculates the log-likelihood for spectral indices. """
 
-        labels = self.galaxy.line_labels
-        model_line_fluxes = [self.model_galaxy.line_fluxes[l] for l in labels]
+        labels = gal.line_labels
+        model_line_fluxes = [model_gal.line_fluxes[l] for l in labels]
         model_line_fluxes = np.array(model_line_fluxes)
 
-        diff = (self.galaxy.line_fluxes[:, 0] - model_line_fluxes)**2
-        self.chisq_lines = np.sum(diff*self.inv_sigma_sq_lines)
+        diff = (gal.line_fluxes[:, 0] - model_line_fluxes)**2
+        chisq_lines = np.sum(diff*gal.inv_sigma_sq_lines)
 
-        return self.K_lines - 0.5*self.chisq_lines
+        return gal.K_lines - 0.5*chisq_lines
 
-    def _lnlike_indices(self):
+    def _lnlike_indices(self, gal, model_gal):
         """ Calculates the log-likelihood for spectral indices. """
 
-        diff = (self.galaxy.indices[:, 0] - self.model_galaxy.indices)**2
-        self.chisq_ind = np.sum(diff*self.inv_sigma_sq_ind)
+        diff = (gal.indices[:, 0] - model_gal.indices)**2
+        chisq_ind = np.sum(diff*gal.inv_sigma_sq_ind)
 
-        return self.K_ind - 0.5*self.chisq_ind
+        return gal.K_ind - 0.5*chisq_ind
 
     def _update_model_components(self, param):
         """ Generates a model object with the current parameters. """

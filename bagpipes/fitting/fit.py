@@ -144,20 +144,24 @@ class fit(object):
         posterior once fitting is complete. Default is 500.
     """
 
-    def __init__(self, galaxy, fit_instructions, run=".", time_calls=False,
+    def __init__(self, gal_list, fit_instructions, run=".", time_calls=False,
                  n_posterior=500):
 
         self.run = run
-        self.galaxy = galaxy
+        self.gal_list = gal_list
         self.fit_instructions = deepcopy(fit_instructions)
         self.n_posterior = n_posterior
+
+        # assign orider to the galaxy objects
+        for i,gal in enumerate(self.gal_list):
+            gal.order = i+1
 
         # Set up the directory structure for saving outputs.
         if rank == 0:
             utils.make_dirs(run=run)
 
         # The base name for output files.
-        self.fname = "pipes/posterior/" + run + "/" + self.galaxy.ID + "_"
+        self.fname = "pipes/posterior/" + run + "/" + self.gal_list[0].ID + "_"
 
         # A dictionary containing properties of the model to be saved.
         self.results = {}
@@ -166,7 +170,7 @@ class fit(object):
         if os.path.exists(self.fname[:-1] + ".h5"):
             file = h5py.File(self.fname[:-1] + ".h5", "r")
 
-            self.posterior = posterior(self.galaxy, run=run,
+            self.posterior = posterior(self.gal_list, run=run,
                                        n_samples=n_posterior)
 
             fit_info_str = file.attrs["fit_instructions"]
@@ -181,7 +185,7 @@ class fit(object):
                 print("\nResults loaded from " + self.fname[:-1] + ".h5\n")
 
         # Set up the model which is to be fitted to the data.
-        self.fitted_model = fitted_model(galaxy, self.fit_instructions,
+        self.fitted_model = fitted_model(gal_list, self.fit_instructions,
                                          time_calls=time_calls)
 
     def fit(self, verbose=False, n_live=400, use_MPI=True,
@@ -273,7 +277,7 @@ class fit(object):
             raise RuntimeError("No sampling algorithm could be loaded.")
 
         if rank == 0 or not use_MPI:
-            print("\nBagpipes: fitting object " + self.galaxy.ID + "\n")
+            print("\nBagpipes: fitting object " + self.gal_list[0].ID + "\n")
 
             start_time = time.time()
 
@@ -387,7 +391,7 @@ class fit(object):
             self._print_results()
 
             # Create a posterior object to hold the results of the fit.
-            self.posterior = posterior(self.galaxy, run=self.run,
+            self.posterior = posterior(self.gal_list, run=self.run,
                                        n_samples=self.n_posterior)
 
     def _print_results(self):
