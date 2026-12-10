@@ -30,12 +30,17 @@ setup(
 
     include_package_data=True,
 
-    install_requires=["numpy", "corner", "pymultinest>=2.11", "h5py", "pandas",
-                      "astropy", "matplotlib>=2.2.2", "scipy", "msgpack",
-                      "spectres>=3.0.0", "nautilus-sampler>=1.0.2"],
+    python_requires=">=3.10",
+
+    # numpy>=2.0 for np.trapezoid; the other minimums are the first
+    # releases built against numpy 2.
+    install_requires=["numpy>=2.0", "scipy>=1.13", "astropy>=6.1",
+                      "matplotlib>=3.8.4", "h5py>=3.11", "pandas>=2.2.2",
+                      "corner", "pymultinest>=2.11", "spectres>=3.0.0",
+                      "nautilus-sampler>=1.0.2"],
 
     # For the pocoMC sampler with the PyTorch model (bagpipes.torch_fitting)
-    extras_require={"pocomc": ["torch", "pocomc"]},
+    extras_require={"pocomc": ["torch", "pocomc>=1.1"]},
 
     project_urls={
         "readthedocs": "https://bagpipes.readthedocs.io",

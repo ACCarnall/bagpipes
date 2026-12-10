@@ -183,6 +183,18 @@ class fit_catalogue(object):
                  phot_units="mujy"):
 
         self.IDs = np.array(IDs).astype(str)
+
+        # The output catalogue is indexed by ID, so each must be unique.
+        unique_IDs, counts = np.unique(self.IDs, return_counts=True)
+        if np.any(counts > 1):
+            duplicates = unique_IDs[counts > 1]
+            shown = ", ".join(duplicates[:10])
+            if len(duplicates) > 10:
+                shown += ", ... ({} in total)".format(len(duplicates))
+
+            raise ValueError("fit_catalogue: IDs must be unique, but these "
+                             "appear more than once: " + shown)
+
         self.fit_instructions = fit_instructions
         self.load_data = load_data
         self.spectrum_exists = spectrum_exists

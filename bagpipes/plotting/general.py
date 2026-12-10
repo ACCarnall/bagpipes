@@ -61,7 +61,7 @@ latex_names = {"redshift": "z",
                "scaling": "s",
                "t_bc": "t_{BC}",
                "B": "B",
-               "delta": "\delta"}
+               "delta": r"\delta"}
 
 latex_units = {"metallicity": "Z_{\\odot}",
                "massformed": "M_{\\odot})}",
