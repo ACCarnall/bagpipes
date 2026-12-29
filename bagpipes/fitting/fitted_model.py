@@ -130,6 +130,11 @@ class fitted_model(object):
             self.K_ind = -0.5*np.sum(log_error_factors)
             self.inv_sigma_sq_ind = 1./self.galaxy.indices[:, 1]**2
 
+        # Masked pixels (uncertainties set to a very large value) carry no
+        # information, so must not contribute to the noise normalisation.
+        if self.galaxy.spectrum_exists:
+            self.n_masked = np.sum(~(self.galaxy.spectrum[:, 2] < 10**50.))
+
     def lnlike(self, x, ndim=0, nparam=0):
         """ Returns the log-likelihood for a given parameter vector. """
 
@@ -233,7 +238,10 @@ class fitted_model(object):
         if self.noise.corellated:
             lnlike_spec = self.noise.gp.lnlikelihood(self.noise.diff)
 
-            return lnlike_spec
+            # Remove the -log(scaling) terms from masked pixels
+            scaling = self.model_components["noise"]["scaling"]
+
+            return lnlike_spec + self.n_masked*np.log(scaling)
 
         else:
             # Allow for calculation of chi-squared with direct input
@@ -248,7 +256,8 @@ class fitted_model(object):
 
             if "noise" in list(self.fit_instructions):
                 c_spec = -np.log(self.model_components["noise"]["scaling"])
-                K_spec = self.galaxy.spectrum.shape[0]*c_spec
+                n_good = self.galaxy.spectrum.shape[0] - self.n_masked
+                K_spec = n_good*c_spec
 
             else:
                 K_spec = 0.
