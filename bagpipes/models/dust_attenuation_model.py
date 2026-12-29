@@ -75,14 +75,15 @@ class dust_attenuation(object):
     def CF00(self, param):
         """ Modified Charlot + Fall (2000) model of Carnall et al.
         (2018) and Carnall et al. (2019b). """
-        A_cont = (5500./self.wavelengths)**param["n"]
-        A_line = (5500./config.line_wavs)**param["n"]
+        n = param.get("n", 1.)
+        A_cont = (5500./self.wavelengths)**n
+        A_line = (5500./config.line_wavs)**n
 
         return A_cont, A_line
 
     def Salim(self, param):
-        delta = param["delta"]
-        B = param["B"]
+        delta = param.get("delta", 0.)
+        B = param.get("B", 0.)
         Rv_m = 4.05/((4.05+1)*(4400./5500.)**delta - 4.05)
 
         # (lambda/5500)**delta, using np.exp as it is much faster than **

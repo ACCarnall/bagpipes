@@ -412,6 +412,7 @@ class model_galaxy(object):
 
             # Add extra attenuation to birth clouds.
             eta = 1.
+            bc_Av_reduced = 0.
             bc_trans = trans
             if "eta" in list(model_comp["dust"]):
                 eta = model_comp["dust"]["eta"]
