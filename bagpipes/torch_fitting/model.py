@@ -867,14 +867,13 @@ class photometric_model(object):
                 age = p["age"]*1e9
 
             else:
-                # As bagpipes (note the mixed units).
-                age = (p["tstart"] - aou)*1e9
+                age = aou - p["tstart"]*1e9
 
             if "tau" in p:
                 tau = p["tau"]*1e9
 
             else:
-                tau = (p["age"]/p["efolds"])*1e9
+                tau = age/p["efolds"]
 
             b.add(c + "age", age)
             b.add(c + "tau", tau)

@@ -257,13 +257,13 @@ class star_formation_history:
             age = param["age"]*10**9
 
         else:
-            age = (param["tstart"] - self.age_of_universe)*10**9
+            age = self.age_of_universe - param["tstart"]*10**9
 
         if "tau" in list(param):
             tau = param["tau"]*10**9
 
         elif "efolds" in list(param):
-            tau = (param["age"]/param["efolds"])*10**9
+            tau = age/param["efolds"]
 
         t = age - self.ages[self.ages < age]
 
