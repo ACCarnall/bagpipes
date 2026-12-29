@@ -602,8 +602,10 @@ class photometric_model(object):
         if "R_curve" in fi:
             R_curve = np.asarray(fi["R_curve"], dtype=float)
             oversample = 4
-            x = [0.95*spec_wavs[0]]
-            while x[-1] < 1.05*spec_wavs[-1]:
+            k_size = 4*int(oversample/2.35 + 1)
+            pad = max(0.05, 1.2*(k_size + 2)/oversample/np.min(R_curve[:, 1]))
+            x = [(1. - pad)*spec_wavs[0]]
+            while x[-1] < (1. + pad)*spec_wavs[-1]:
                 R_val = np.interp(x[-1], R_curve[:, 0], R_curve[:, 1])
                 x.append(x[-1] + x[-1]/R_val/oversample)
 

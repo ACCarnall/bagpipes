@@ -243,9 +243,13 @@ class model_galaxy(object):
 
             R_curve[:, 1] *= chebval(x, coefs)
 
-        x = [0.95*self.spec_wavs[0]]
+        # Leave room for the pixels lost from each end in the convolution
+        # (see _calculate_spectrum), which are wide at low resolution
+        k_size = 4*int(oversample/2.35 + 1)
+        pad = max(0.05, 1.2*(k_size + 2)/oversample/np.min(R_curve[:, 1]))
+        x = [(1. - pad)*self.spec_wavs[0]]
 
-        while x[-1] < 1.05*self.spec_wavs[-1]:
+        while x[-1] < (1. + pad)*self.spec_wavs[-1]:
             R_val = np.interp(x[-1], R_curve[:, 0], R_curve[:, 1])
             dwav = x[-1]/R_val/oversample
             x.append(x[-1] + dwav)
