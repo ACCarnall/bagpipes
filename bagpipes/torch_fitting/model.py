@@ -1100,7 +1100,8 @@ class photometric_model(object):
             b.add("zplus1", 1. + z)
 
             if self._k_max > 0:
-                sigma = mc["veldisp"]/self._vres
+                # A tiny minimum avoids 0/0 for veldisp = 0
+                sigma = np.maximum(mc["veldisp"]/self._vres, 1e-6)
                 k = 4*(sigma + 1).astype(int)
                 if np.any(k > self._k_max):
                     raise ValueError("Bagpipes: veldisp above the prior "

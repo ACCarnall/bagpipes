@@ -704,7 +704,7 @@ class model_galaxy(object):
 
         zplusone = model_comp["redshift"] + 1.
 
-        if "veldisp" in list(model_comp):
+        if "veldisp" in list(model_comp) and model_comp["veldisp"] > 0.:
             vres = 3*10**5/config.R_spec/2.
             sigma_pix = model_comp["veldisp"]/vres
             k_size = 4*int(sigma_pix+1)
