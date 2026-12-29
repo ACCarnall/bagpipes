@@ -336,7 +336,7 @@ class model_galaxy(object):
             # The photometry of an unphysical model without an AGN is
             # zero, so skip integrating over the filter curves.
             if self.sfh.unphysical and not self.agn:
-                self.photometry = np.squeeze(np.zeros(len(self.filt_list)))
+                self.photometry = np.zeros(len(self.filt_list))
 
             else:
                 self._calculate_photometry(model_components["redshift"])
