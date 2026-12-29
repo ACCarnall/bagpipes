@@ -123,7 +123,7 @@ class galaxy:
 
         # Perform setup in the case of separate covariance matrix for spectrum
         if input_spec_cov_matrix:
-            self.spec_cov = self.spectrum[1]
+            self.spec_cov = np.array(self.spectrum[1], dtype=float)
             self.spectrum = np.c_[self.spectrum[0],
                                   np.sqrt(np.diagonal(self.spec_cov))]
 
@@ -132,6 +132,11 @@ class galaxy:
 
         else:
             self.spec_cov = None
+
+            # Copy, so the user's array is not changed by the unit
+            # conversion or masking below
+            if self.spectrum_exists:
+                self.spectrum = np.array(self.spectrum, dtype=float)
 
         # Perform any unit conversions.
         self._convert_units()
