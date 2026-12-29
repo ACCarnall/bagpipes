@@ -202,7 +202,7 @@ class filter_set(object):
         flux = weights_z @ self.filt_array
         norm = self._norm
 
-        photometry = np.squeeze(flux/norm)
+        photometry = flux/norm
 
         # This is a little dodgy as pointed out by Ivo, it should depend
         # on the spectral shape however only currently used for UVJ mags

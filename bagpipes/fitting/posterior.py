@@ -250,7 +250,8 @@ class posterior(object):
         self.fitted_model._update_model_components(self.samples2d[0, :])
         model = model_galaxy(self.fitted_model.model_components,
                              filt_list=filt_list, phot_units=phot_units,
-                             spec_wavs=spec_wavs, index_list=index_list)
+                             spec_wavs=spec_wavs, spec_units=spec_units,
+                             index_list=index_list)
 
         all_names = ["photometry", "spectrum", "indices"]
 

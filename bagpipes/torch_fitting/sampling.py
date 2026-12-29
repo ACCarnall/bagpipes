@@ -217,6 +217,9 @@ class torch_posterior(object):
         self._spec_err = m._tensor(spectrum[:, 2]/unit)
         self._spec_ivar = 1./self._spec_err**2
 
+        # Masked pixels don't contribute to the noise normalisation
+        self._n_good = int(np.sum(spectrum[:, 2] < 10**50.))
+
         if self._calib is None:
             return
 
@@ -270,7 +273,7 @@ class torch_posterior(object):
         if self._noise is not None:
             scaling = self._per_model(theta, self._noise_src)
             ivar = ivar/scaling**2
-            lnlike = -y.shape[0]*torch.log(scaling[:, 0])
+            lnlike = -self._n_good*torch.log(scaling[:, 0])
 
         chisq = ((y - spec)**2*ivar).sum(dim=1)
 

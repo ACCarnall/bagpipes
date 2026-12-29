@@ -326,7 +326,17 @@ class fit_catalogue(object):
             cat_file = "pipes/cats/" + self.run + ".fits"
             if os.path.exists(cat_file):
                 self.cat = Table.read(cat_file).to_pandas()
-                self.cat.index = self.IDs
+                self.cat.index = [i.decode() if isinstance(i, bytes)
+                                  else str(i) for i in self.cat["#ID"]]
+
+                if set(self.cat.index) != set(self.IDs):
+                    raise ValueError("fit_catalogue: the IDs in " + cat_file
+                                     + " are different from those passed. To "
+                                     "start over delete this file or change "
+                                     "run.")
+
+                # The objects may be in a different order from last time.
+                self.cat = self.cat.loc[self.IDs]
                 self.done = np.array(self.cat.loc[:, "log_evidence"] != 0.)
 
         if sampler.lower() == "pocomc" and size == 1 and pool > 1:
