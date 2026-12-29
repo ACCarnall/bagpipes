@@ -8,28 +8,11 @@ try:
 except ImportError:
     pass
 
-from scipy.optimize import fsolve
-
 from .. import utils
 from .. import config
 from .. import plotting
 
 from .chemical_enrichment_history import chemical_enrichment_history
-
-
-def lognorm_equations(p, consts):
-    """ Equations for finding the tau and T0 for a lognormal SFH given
-    some tmax and FWHM. Needed to transform variables. """
-
-    tau_solve, T0_solve = p
-
-    xmax, h = consts
-
-    tau = np.exp(T0_solve - tau_solve**2) - xmax
-    t0 = xmax*(np.exp(0.5*np.sqrt(8*np.log(2)*tau_solve**2))
-               - np.exp(-0.5*np.sqrt(8*np.log(2)*tau_solve**2))) - h
-
-    return (tau, t0)
 
 
 class star_formation_history:
@@ -292,14 +275,13 @@ class star_formation_history:
         if "tmax" in list(param) and "fwhm" in list(param):
             tmax, fwhm = param["tmax"]*10**9, param["fwhm"]*10**9
 
-            tau_guess = fwhm/(2*tmax*np.sqrt(2*np.log(2)))
-            t0_guess = np.log(tmax) + fwhm**2/(8*np.log(2)*tmax**2)
-
-            tau, t0 = fsolve(lognorm_equations, (tau_guess, t0_guess),
-                             args=([tmax, fwhm]))
+            # The peak is at exp(t0 - tau**2), and the FWHM is
+            # 2*tmax*sinh(tau*sqrt(2*ln(2)))
+            tau = np.arcsinh(fwhm/(2*tmax))/np.sqrt(2*np.log(2))
+            t0 = np.log(tmax) + tau**2
 
         else:
-            tau, t0 = par_dict["tau"], par_dict["t0"]
+            tau, t0 = param["tau"], param["t0"]
 
         mask = self.ages < self.age_of_universe
         t = self.age_of_universe - self.ages[mask]
