@@ -92,10 +92,10 @@ class check_priors:
                         self.hyper_params[-1][hyp_key] = all_vals[i]
 
             # Find any parameters which mirror the value of a fit param.
-            if all_vals[i] in all_keys:
+            if isinstance(all_vals[i], str) and all_vals[i] in all_keys:
                 self.mirror_pars[all_keys[i]] = all_vals[i]
 
-            if all_vals[i] == "dirichlet":
+            if isinstance(all_vals[i], str) and all_vals[i] == "dirichlet":
                 n = all_vals[all_keys.index(all_keys[i][:-6])]
                 comp = all_keys[i].split(":")[0]
                 for j in range(1, n):
