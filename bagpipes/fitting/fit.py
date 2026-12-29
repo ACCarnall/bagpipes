@@ -79,6 +79,14 @@ def _get_pocomc_fitter(galaxy, fit_instructions, device=None, dtype=None):
     return fitter
 
 
+# Endings of the temporary files MultiNest and nautilus write for each fit
+_sampler_files = [".txt", ".h5", "post_equal_weights.dat", "post_separate.dat",
+                  "stats.dat", "summary.txt", "ev.dat", "resume.dat",
+                  "live.points", "phys_live.points", "physlive.points",
+                  "phys_live-birth.txt", "dead-birth.txt", "IS.iterinfo",
+                  "IS.points", "IS.ptprob"]
+
+
 def _read_multinest_data(filename):
     """
     Read MultiNest data.
@@ -382,7 +390,9 @@ class fit(object):
             file.close()
 
             if sampler != "pocomc":  # no temporary files
-                os.system("rm " + self.fname + "*")
+                for ending in _sampler_files:
+                    if os.path.exists(self.fname + ending):
+                        os.remove(self.fname + ending)
 
             self._print_results()
 
