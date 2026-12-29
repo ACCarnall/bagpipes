@@ -602,8 +602,10 @@ class photometric_model(object):
         if "R_curve" in fi:
             R_curve = np.asarray(fi["R_curve"], dtype=float)
             oversample = 4
-            x = [0.95*spec_wavs[0]]
-            while x[-1] < 1.05*spec_wavs[-1]:
+            k_size = 4*int(oversample/2.35 + 1)
+            pad = max(0.05, 1.2*(k_size + 2)/oversample/np.min(R_curve[:, 1]))
+            x = [(1. - pad)*spec_wavs[0]]
+            while x[-1] < (1. + pad)*spec_wavs[-1]:
                 R_val = np.interp(x[-1], R_curve[:, 0], R_curve[:, 1])
                 x.append(x[-1] + x[-1]/R_val/oversample)
 
@@ -867,14 +869,13 @@ class photometric_model(object):
                 age = p["age"]*1e9
 
             else:
-                # As bagpipes (note the mixed units).
-                age = (p["tstart"] - aou)*1e9
+                age = aou - p["tstart"]*1e9
 
             if "tau" in p:
                 tau = p["tau"]*1e9
 
             else:
-                tau = (p["age"]/p["efolds"])*1e9
+                tau = age/p["efolds"]
 
             b.add(c + "age", age)
             b.add(c + "tau", tau)
@@ -1100,7 +1101,8 @@ class photometric_model(object):
             b.add("zplus1", 1. + z)
 
             if self._k_max > 0:
-                sigma = mc["veldisp"]/self._vres
+                # A tiny minimum avoids 0/0 for veldisp = 0
+                sigma = np.maximum(mc["veldisp"]/self._vres, 1e-6)
                 k = 4*(sigma + 1).astype(int)
                 if np.any(k > self._k_max):
                     raise ValueError("Bagpipes: veldisp above the prior "

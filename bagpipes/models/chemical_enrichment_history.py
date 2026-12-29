@@ -94,7 +94,10 @@ class chemical_enrichment_history(object):
                 weights[high_ind] = (zmet - self.zmet_vals[low_ind])/width
                 weights[high_ind-1] = 1 - weights[high_ind]
 
-            mask = (ages < bin_edges[i-1]) & (ages > bin_edges[i])
+            # SSP age bins can overlap the ends of the metallicity bins, so
+            # extend the first and last ones to avoid losing any mass
+            mask = (((ages < bin_edges[i-1]) | (i == 1))
+                    & ((ages >= bin_edges[i]) | (i == n_bins)))
             grid[:, mask] = np.expand_dims(weights, axis=1)
 
         return grid*sfh
@@ -130,7 +133,10 @@ class chemical_enrichment_history(object):
                 weights[high_ind] = (zmet - self.zmet_vals[low_ind])/width
                 weights[high_ind-1] = 1 - weights[high_ind]
 
-            mask = (ages < bin_edges[i-1]) & (ages > bin_edges[i])
+            # SSP age bins can overlap the ends of the metallicity bins, so
+            # extend the first and last ones to avoid losing any mass
+            mask = (((ages < bin_edges[i-1]) | (i == 1))
+                    & ((ages >= bin_edges[i]) | (i == n_bins)))
             grid[:, mask] = np.expand_dims(weights, axis=1)
 
         return grid*sfh

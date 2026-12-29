@@ -243,9 +243,13 @@ class model_galaxy(object):
 
             R_curve[:, 1] *= chebval(x, coefs)
 
-        x = [0.95*self.spec_wavs[0]]
+        # Leave room for the pixels lost from each end in the convolution
+        # (see _calculate_spectrum), which are wide at low resolution
+        k_size = 4*int(oversample/2.35 + 1)
+        pad = max(0.05, 1.2*(k_size + 2)/oversample/np.min(R_curve[:, 1]))
+        x = [(1. - pad)*self.spec_wavs[0]]
 
-        while x[-1] < 1.05*self.spec_wavs[-1]:
+        while x[-1] < (1. + pad)*self.spec_wavs[-1]:
             R_val = np.interp(x[-1], R_curve[:, 0], R_curve[:, 1])
             dwav = x[-1]/R_val/oversample
             x.append(x[-1] + dwav)
@@ -412,6 +416,7 @@ class model_galaxy(object):
 
             # Add extra attenuation to birth clouds.
             eta = 1.
+            bc_Av_reduced = 0.
             bc_trans = trans
             if "eta" in list(model_comp["dust"]):
                 eta = model_comp["dust"]["eta"]
@@ -704,7 +709,7 @@ class model_galaxy(object):
 
         zplusone = model_comp["redshift"] + 1.
 
-        if "veldisp" in list(model_comp):
+        if "veldisp" in list(model_comp) and model_comp["veldisp"] > 0.:
             vres = 3*10**5/config.R_spec/2.
             sigma_pix = model_comp["veldisp"]/vres
             k_size = 4*int(sigma_pix+1)
